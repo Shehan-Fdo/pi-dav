@@ -1,0 +1,21 @@
+# Easiest & safest way (avoids double-obscuring / 401 errors):
+#   rclone config update pi-dav type webdav url http://dietpi.local:8080/ vendor other user vaultuser pass "YOUR_PASSWORD"
+#
+# Or add manually to rclone.conf using the output of: rclone obscure "YOUR_PASSWORD"
+
+[pi-dav]
+type = webdav
+url = http://dietpi.local:8080/
+vendor = other
+user = vaultuser
+pass = PASTE_RESULT_OF_rclone_obscure_HERE
+
+# Wrap your existing crypt remote around the new WebDAV remote.
+# Keep your exact existing `password` and `password2` values from your old SFTP crypt remote!
+[pi-crypt]
+type = crypt
+remote = pi-dav:
+filename_encryption = standard
+directory_name_encryption = true
+password = YOUR_EXISTING_OBSCURED_CRYPT_PASSWORD
+password2 = YOUR_EXISTING_OBSCURED_CRYPT_SALT

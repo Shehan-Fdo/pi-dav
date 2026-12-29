@@ -1,0 +1,32 @@
+[Unit]
+Description=pi-dav minimal WebDAV server
+After=network-online.target local-fs.target
+Wants=network-online.target
+# If serving an external HDD mount instead of /home/dietpi, uncomment:
+# RequiresMountsFor=/mnt/hdd
+
+[Service]
+Type=simple
+User=dietpi
+Group=dietpi
+EnvironmentFile=/etc/pi-dav.env
+ExecStart=/usr/local/bin/pi-dav
+Restart=on-failure
+RestartSec=3
+
+# Graceful stop
+KillSignal=SIGTERM
+TimeoutStopSec=10
+
+# Resource & security hardening for 512 MB RAM Pi Zero 2 W
+MemoryHigh=64M
+MemoryMax=128M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+# Must be false when serving /home/dietpi; set true if serving /mnt/hdd/vault
+ProtectHome=false
+ReadWritePaths=/home/dietpi
+
+[Install]
+WantedBy=multi-user.target
