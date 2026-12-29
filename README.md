@@ -1,108 +1,112 @@
 # pi-dav
 
-Minimal, low-RAM WebDAV server in Rust (`axum` 0.8 + `tokio` + `dav-server` 0.12) built for a **512 MB RAM Raspberry Pi Zero 2 W running DietPi** (and any Debian/Ubuntu Linux box). Verified ARM64 stripped release binary: **~2.1 MB**.
+A minimal, low-RAM WebDAV server written in Rust (`axum` + `tokio` + `dav-server`) designed for **512 MB RAM single-board computers** like the Raspberry Pi Zero 2 W running DietPi, as well as any Debian/Ubuntu Linux machine.
 
-## Quick Online Install (One-Line Wizard)
-After pushing this repo to GitHub and publishing a release tag (e.g. `v0.1.0`), replace `YOUR_GITHUB_USER` in `install.sh` (or pass `--repo`) and run on any fresh Linux machine:
+- **~2.1 MB** stripped ARM64 binary (pure Rust, zero OpenSSL/C dependencies)
+- **Single-digit MB idle RAM**, tuned for 2 Tokio worker threads and 64 KiB streaming I/O
+- **Full WebDAV compliance**: `OPTIONS`, `GET`, `HEAD`, `PUT`, `DELETE`, `MKCOL`, `COPY`, `MOVE`, `PROPFIND`, `PROPPATCH`, `LOCK`, `UNLOCK`, and HTTP `Range` (`206 Partial Content`)
+- **Cross-platform client compatibility**: works with `rclone`, Windows Explorer, Linux (`davfs2` / GVFS), Android (Round Sync / Owlfiles / Solid Explorer), and iOS/iPadOS (Files app)
+- **Constant-time Basic Auth** via CLI flags or environment variables—no hardcoded secrets
+- **Graceful shutdown** on `Ctrl+C` and `SIGTERM`
+
+## Quick Install (Linux)
+
+Run the interactive setup wizard on your Raspberry Pi or Linux server:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/YOUR_GITHUB_USER/pi-dav/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Shehan-Fdo/pi-dav/main/install.sh | bash
 ```
 
-The wizard automatically:
-1. Detects architecture (`aarch64`, `armv7l`, `x86_64`) and downloads the matching release binary + verifies `SHA256SUMS.txt`.
-2. Prompts interactively (works even with `curl ... | bash` via `/dev/tty`) for service user, shared folder, port, username, password (or generates a strong random password), worker threads, and lock system.
-3. Configures `/etc/pi-dav.env` (`chmod 600`) and `/etc/systemd/system/pi-dav.service` (auto-setting `ProtectHome=false` for `/home/*` and `RequiresMountsFor=` for `/mnt/*` or `/media/*`).
-4. Enables & starts `pi-dav`, runs a local `OPTIONS` health check, and prints both your **one-line `rclone config update` command** and a ready-to-paste **`rclone.conf`** block.
+The wizard will:
+1. Detect your CPU architecture (`aarch64`, `armv7l`, or `x86_64`) and download the matching release binary with SHA256 verification.
+2. Prompt for the service user, shared folder, port, username, and password (or generate a strong random password).
+3. Configure `/etc/pi-dav.env` (`chmod 600`) and `/etc/systemd/system/pi-dav.service` (with automatic `ProtectHome` and `RequiresMountsFor` handling).
+4. Start the service, run a local `OPTIONS` health check, and print your ready-to-use `rclone` config snippet.
 
----
+## Manual Configuration
 
-## Publishing Releases with GitHub Actions
-Included workflow: `.github/workflows/release.yml`.
+| Environment Variable | CLI Flag | Default | Description |
+| --- | --- | --- | --- |
+| `DAV_ROOT` | `--root` | *(required)* | Directory to serve over WebDAV |
+| `DAV_BIND` | `--bind` | `0.0.0.0` | Listen address |
+| `DAV_PORT` | `--port` | `8080` | TCP port |
+| `DAV_USER` | `--user` | *(required)* | Basic Auth username |
+| `DAV_PASS` | `--pass` | *(required)* | Basic Auth password |
+| `DAV_WORKERS` | `--workers` | `2` | Tokio worker threads (`1–8`) |
+| `DAV_LOCK_SYSTEM` | `--lock-system` | `mem` | `mem` (full RFC 4918 locking) or `fake` (~0 RAM) |
+| `DAV_READ_BUF_SIZE` | `--read-buf-size` | `65536` | Read buffer size in bytes for streaming |
+| `DAV_PREFIX` | `--prefix` | `""` | Optional URL path prefix to strip (e.g. `/webdav`) |
+| `DAV_AUTOINDEX` | `--autoindex` | `false` | Serve basic HTML directory listings in browsers |
 
-1. Create a GitHub repo named `pi-dav` and update `DEFAULT_REPO` inside `install.sh` to `your-username/pi-dav`.
-2. Push this project:
-   ```bash
-   git init
-   git add .
-   git commit -m "Initial pi-dav release"
-   git branch -M main
-   git remote add origin https://github.com/YOUR_GITHUB_USER/pi-dav.git
-   git push -u origin main
-   ```
-3. Tag a release to trigger automatic builds for **ARM64 (`aarch64-unknown-linux-gnu`)**, **ARMv7 (`armv7-unknown-linux-gnueabihf`)**, and **x86_64 (`x86_64-unknown-linux-gnu`)** plus `SHA256SUMS.txt`:
-   ```bash
-   git tag v0.1.0
-   git push origin v0.1.0
-   ```
+Example `curl` smoke test:
 
----
+```bash
+curl -i -X OPTIONS -u vaultuser:YOUR_PASSWORD http://dietpi.local:8080/
+```
 
-## Manual Cross-Compile from Windows (PowerShell)
-Your code is 100% compiled by `rustc`. `cargo-zigbuild` only borrows Zig's built-in `zig cc` linker so you don't need Docker or a separate ARM GCC toolchain.
+Expected: `HTTP/1.1 200 OK` with `dav: 1, 2`, `ms-author-via: DAV`, and `accept-ranges: bytes`.
+
+## `rclone` Setup
+
+Add the WebDAV remote cleanly (avoids plain-text or double-obscured password errors):
+
+```bash
+rclone config update pi-dav type webdav url http://<PI_HOST>:8080/ vendor other user vaultuser pass "YOUR_PASSWORD"
+rclone lsd pi-dav:
+```
+
+To wrap an existing `rclone` `crypt` remote around it (keeping your existing `password` and `password2` keys):
+
+```ini
+[pi-crypt]
+type = crypt
+remote = pi-dav:
+filename_encryption = standard
+directory_name_encryption = true
+password = YOUR_EXISTING_OBSCURED_CRYPT_PASSWORD
+password2 = YOUR_EXISTING_OBSCURED_CRYPT_SALT
+```
+
+### Tuning for Large Small-File Uploads (e.g., Photos)
+
+On a Raspberry Pi Zero 2 W with 2.4 GHz Wi-Fi and a USB 2.0 HDD, keep concurrency low to prevent timeouts and disk thrashing:
+
+```bash
+rclone copy <src> pi-crypt:<dest> --transfers 2 --checkers 4 --timeout 2m --retries 5 -P
+```
+
+- Disable Wi-Fi power saving on DietPi if you see latency spikes: `sudo iw dev wlan0 set power_save off`
+- Prefer **`ext4` mounted with `noatime`** over `ntfs-3g` for much lower CPU usage and faster file creation.
+- Use a powered USB hub if a bus-powered spinning HDD disconnects under heavy writes.
+
+## Client Notes
+
+- **Windows Explorer**: Blocks Basic Auth over plain `http://` by default. Use HTTPS (e.g. Caddy/Nginx) or, on a trusted LAN only, set `BasicAuthLevel` = `2` (DWORD) under `HKLM\SYSTEM\CurrentControlSet\Services\WebClient\Parameters` and restart `WebClient`. The same key caps single downloads at 50 MB via `FileSizeLimitInBytes`.
+- **iOS / iPadOS Files**: Tap **Connect to Server**, enter `http://<PI_HOST>:8080/`, and sign in as **Registered User**. Default `--lock-system mem` satisfies the `LOCK`/`UNLOCK` handshake Files expects.
+- **Linux (`davfs2` / GVFS)**: GVFS connects directly via `dav://<PI_HOST>:8080/`. For `davfs2`, store credentials in `~/.davfs2/secrets` and run `mount -t davfs http://<PI_HOST>:8080 /mnt/pi`.
+- **Android (Round Sync / Owlfiles / Solid Explorer)**: Import the `[pi-dav]` + `[pi-crypt]` config in Round Sync, or connect over WebDAV with TLS/HTTPS disabled for LAN HTTP.
+
+## Building from Source
+
+```bash
+cargo build --release
+```
+
+### Cross-Compiling from Windows (`cargo-zigbuild`)
 
 ```powershell
-# 1. One-time setup
 winget install zig.zig
 cargo install --locked cargo-zigbuild
 rustup target add aarch64-unknown-linux-gnu
-# (for 32-bit Pi instead: rustup target add armv7-unknown-linux-gnueabihf)
 
-# 2. Required if your Windows username has spaces (e.g. "Laptop Outlet"):
+# If your Windows user path contains spaces, set a space-free cache directory:
 $env:CARGO_ZIGBUILD_CACHE_DIR = "C:\zigcache"
-#    Make permanent: setx CARGO_ZIGBUILD_CACHE_DIR C:\zigcache
 
-# 3. Build release binary (pin glibc: .2.36 for Debian Bookworm, .2.31 for Bullseye)
 cargo zigbuild --release --target aarch64-unknown-linux-gnu.2.36
-
-# 4. Copy binary & install wizard to your Pi
-scp "target\aarch64-unknown-linux-gnu\release\pi-dav" dietpi@dietpi.local:/tmp/pi-dav
-scp install.sh dietpi@dietpi.local:/tmp/install.sh
-```
-Then on the Pi:
-```bash
-sudo bash /tmp/install.sh --bin /tmp/pi-dav
 ```
 
----
+(Use `armv7-unknown-linux-gnueabihf` for 32-bit ARM systems.)
 
-## `rclone` Setup & Small-File Upload Tuning
+## License
 
-### Connect Cleanly (Avoids `401 Unauthorized` / Double-Obscuring)
-```cmd
-rclone config update pi-dav type webdav url http://dietpi.local:8080/ vendor other user vaultuser pass "YOUR_PASSWORD"
-rclone lsd pi-dav:
-```
-(Or see `clients/rclone.conf.example` to wrap your existing `[pi-crypt]` remote.)
-
-### Uploading Thousands of Small Images (e.g. 3,000 × 10 KB–1 MB)
-```cmd
-rclone copy "F:\path\to\images" pi-crypt:images --transfers 2 --checkers 4 --timeout 2m --retries 5 -P
-```
-- **Why `--transfers 2`?** Higher concurrency thrashes a spinning USB 2.0 HDD and saturates 2.4 GHz Wi-Fi, causing timeouts that look like network drops.
-- **Disable Wi-Fi power saving on DietPi** if you see latency spikes:
-  ```bash
-  sudo iw dev wlan0 set power_save off
-  ```
-- **HDD filesystem & power**: Prefer **`ext4` mounted with `noatime`** over `ntfs-3g`. Use a powered USB hub if a bus-powered laptop HDD drops out during heavy writes.
-- **Folder tip**: 3,000 files in one folder works, but generates a ~2–4 MB XML `PROPFIND` response when listed; grouping by year/month keeps mobile apps snappy.
-
----
-
-## Client Quirks
-- **Windows Explorer**: Blocks Basic Auth over plain `http://` by default. Put Caddy/Nginx HTTPS in front, or (trusted LAN only) set `BasicAuthLevel` = `2` (DWORD) under `HKLM\SYSTEM\CurrentControlSet\Services\WebClient\Parameters` and restart `WebClient`. Same key caps single downloads at 50 MB via `FileSizeLimitInBytes`.
-- **iOS / iPadOS Files app**: Connect to `http://dietpi.local:8080/` as **Registered User**. Default `DAV_LOCK_SYSTEM=mem` handles the `LOCK`/`UNLOCK` handshake.
-- **Linux (`davfs2` / GVFS)**: GVFS uses `dav://dietpi.local:8080/`. For `davfs2`, add credentials to `~/.davfs2/secrets` and run `mount -t davfs http://dietpi.local:8080 /mnt/pi`.
-- **Android (Round Sync / Owlfiles / Solid Explorer)**: Import the `[pi-dav]` + `[pi-crypt]` config in Round Sync, or connect over WebDAV with HTTPS/TLS disabled for LAN HTTP.
-
----
-
-## Troubleshooting Cheat Sheet
-| Symptom | Fix |
-| --- | --- |
-| `failed to select a version for dav-server ... feature fakels` | `memls` and `fakels` are built into `dav-server` 0.12; keep `features = ["localfs", "proppatch"]` only. |
-| `'C:\Users\Laptop' is not recognized` during `cargo zigbuild` | Set `$env:CARGO_ZIGBUILD_CACHE_DIR = "C:\zigcache"` (space-free path). |
-| `401 Unauthorized` in `rclone` even though `curl` returns `200 OK` | Run `rclone config update pi-dav user vaultuser pass "YOUR_PASSWORD"` to avoid plain-text or double-obscured password in `rclone.conf`. |
-| `pi-dav` exits claiming `/home/dietpi` doesn't exist | Set `ProtectHome=false` and `ReadWritePaths=/home/dietpi` in `/etc/systemd/system/pi-dav.service`, then `sudo systemctl daemon-reload && sudo systemctl restart pi-dav`. |
-| Rotating your password | Edit `DAV_PASS` in `/etc/pi-dav.env`, run `sudo systemctl restart pi-dav`, then re-run `rclone config update pi-dav pass "NEW_PASSWORD"`. |
-| Check live logs & RAM usage | `journalctl -u pi-dav -f` and `sudo systemctl status pi-dav --no-pager` |
+MIT
