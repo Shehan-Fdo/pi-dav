@@ -1,27 +1,39 @@
+// Apple iOS / macOS Dark & Light design tokens for 480x320 SPI TFT
 export global Theme {
-    out property <color> bg: #141518;
-    out property <color> surface: #1c1d22;
-    out property <color> surface-2: #24262e;
-    out property <color> surface-press: #303440;
-    out property <color> border: #2a2c34;
-    out property <color> border-strong: #3a3e4d;
+    in-out property <bool> light: false;
 
-    out property <color> text: #d4d4dc;
-    out property <color> muted: #8b8e9b;
+    // Surfaces
+    out property <color> bg:           light ? #f2f2f7 : #000000;
+    out property <color> surface:      light ? #ffffff : #1c1c1e;
+    out property <color> surface-2:    light ? #e5e5ea : #2c2c2e;
+    out property <color> surface-press:light ? #d1d1d6 : #3a3a3c;
+    out property <color> bar:          light ? #f9f9fb : #161618;
+    out property <color> border:       light ? #0000001e : #ffffff18;
+    out property <color> code-bg:      light ? #ffffff : #141416;
 
-    out property <color> accent: #4f8cff;
-    out property <color> accent-bg: #1e2d47;
-    out property <color> accent-border: #3d6dc2;
+    // Typography
+    out property <color> text:         light ? #000000 : #ffffff;
+    out property <color> text-2:       light ? #6c6c70 : #98989d;
+    out property <color> text-3:       light ? #8e8e93 : #636366;
 
-    out property <color> ok: #3fb950;
-    out property <color> ok-bg: #172b1c;
-    out property <color> ok-border: #2a5f35;
+    // Apple System Accents
+    out property <color> blue:         light ? #007aff : #0a84ff;
+    out property <color> green:        light ? #34c759 : #30d158;
+    out property <color> orange:       light ? #ff9500 : #ff9f0a;
+    out property <color> red:          light ? #ff3b30 : #ff453a;
+    out property <color> teal:         light ? #0091c2 : #64d2ff;
+    out property <color> purple:       light ? #af52de : #bf5af2;
+    out property <color> pink:         light ? #ff2d55 : #ff375f;
+    out property <color> indigo:       light ? #5856d6 : #5e5ce6;
 
-    out property <color> err: #f85149;
-    out property <color> err-bg: #31191a;
-    out property <color> err-border: #6e2b29;
-
-    out property <color> warn: #d29922;
-    out property <color> warn-bg: #2e2514;
-    out property <color> warn-border: #6a5219;
+    // Subtle tinted badge backgrounds
+    out property <color> blue-bg:      light ? #007aff1f : #0a84ff2b;
+    out property <color> green-bg:     light ? #34c7591f : #30d1582b;
+    out property <color> orange-bg:    light ? #ff950022 : #ff9f0a2b;
+    out property <color> red-bg:       light ? #ff3b301f : #ff453a2b;
+    out property <color> teal-bg:      light ? #0091c21f : #64d2ff28;
+    out property <color> purple-bg:    light ? #af52de1f : #bf5af228;
+    out property <color> pink-bg:      light ? #ff2d551f : #ff375f28;
+    out property <color> indigo-bg:    light ? #5856d61f : #5e5ce628;
+    out property <color> gray-bg:      light ? #6c6c7022 : #98989d28;
 }

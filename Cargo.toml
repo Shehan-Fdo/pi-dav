@@ -5,9 +5,9 @@ resolver = "2"
 
 [package]
 name = "pi-dav"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "Minimal, low-RAM WebDAV server in Rust for Raspberry Pi / DietPi"
+description = "Minimal, low-RAM WebDAV server in Rust for Raspberry Pi / DietPi with Quick Share & Drop"
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
@@ -15,8 +15,11 @@ base64 = "0.22"
 clap = { version = "4", features = ["derive", "env"] }
 dav-server = { version = "0.12", default-features = false, features = ["localfs", "proppatch"] }
 http = "1"
+http-body = "1"
+futures-core = "0.3"
 subtle = "2"
-tokio = { version = "1", features = ["rt-multi-thread", "signal", "net"] }
+tokio = { version = "1", features = ["rt-multi-thread", "signal", "net", "fs", "io-util", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["io"] }
 
 [profile.release]
 opt-level = 3

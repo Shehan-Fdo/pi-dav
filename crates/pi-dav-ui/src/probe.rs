@@ -1,6 +1,7 @@
+use image::imageops::FilterType;
 use qrcode::QrCode;
 use std::{
-    collections::HashMap,
+    env,
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -9,31 +10,245 @@ use std::{
 
 #[derive(Clone, Debug)]
 pub struct DavConfig {
-    pub port: u16,
     pub root: PathBuf,
+    pub port: u16,
+}
+
+#[derive(Clone, Debug)]
+pub struct UiSettings {
+    pub light_mode: bool,
+    pub show_hidden: bool,
+    pub sleep_secs: u64,       // 0 = Off, 60 = 1m, 180 = 3m, 300 = 5m
+    pub default_exp_secs: u64, // 300 = 5m, 900 = 15m, 3600 = 1h
+    pub default_one_shot: bool,
+    pub brightness_pct: u8,    // 65, 85, 100
+}
+
+impl Default for UiSettings {
+    fn default() -> Self {
+        Self {
+            light_mode: false,
+            show_hidden: false,
+            sleep_secs: 180,
+            default_exp_secs: 900,
+            default_one_shot: false,
+            brightness_pct: 100,
+        }
+    }
+}
+
+fn settings_path() -> PathBuf {
+    PathBuf::from("/etc/pi-dav-ui.conf")
+}
+
+pub fn load_settings() -> UiSettings {
+    let mut s = UiSettings::default();
+    if let Ok(raw) = fs::read_to_string(settings_path()) {
+        for line in raw.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some((k, v)) = line.split_once('=') {
+                match k.trim() {
+                    "light_mode" => s.light_mode = v.trim() == "1",
+                    "show_hidden" => s.show_hidden = v.trim() == "1",
+                    "sleep_secs" => {
+                        if let Ok(n) = v.trim().parse() {
+                            s.sleep_secs = n;
+                        }
+                    }
+                    "default_exp_secs" => {
+                        if let Ok(n) = v.trim().parse() {
+                            s.default_exp_secs = n;
+                        }
+                    }
+                    "default_one_shot" => s.default_one_shot = v.trim() == "1",
+                    "brightness_pct" => {
+                        if let Ok(n) = v.trim().parse::<u8>() {
+                            s.brightness_pct = n.clamp(30, 100);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    s
+}
+
+pub fn save_settings(s: &UiSettings) {
+    let body = format!(
+        "light_mode={}\nshow_hidden={}\nsleep_secs={}\ndefault_exp_secs={}\ndefault_one_shot={}\nbrightness_pct={}\n",
+        if s.light_mode { 1 } else { 0 },
+        if s.show_hidden { 1 } else { 0 },
+        s.sleep_secs,
+        s.default_exp_secs,
+        if s.default_one_shot { 1 } else { 0 },
+        s.brightness_pct,
+    );
+    let _ = fs::write(settings_path(), body);
+}
+
+#[derive(Clone, Debug)]
+pub struct DiskStatus {
+    pub ok: bool,
+    pub badge: String,
+    pub main: String,
+    pub sub: String,
+    pub ratio: f32,
+    pub detail: String,
+    pub mount_point: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct FileEntry {
+    pub name: String,
+    pub path: PathBuf,
+    pub size: String,
+    pub raw_size: u64,
+    pub modified_secs: u64,
+    pub is_dir: bool,
+    pub kind: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct WifiNet {
+    pub ssid: String,
+    pub meta: String,
+    pub connected: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ActiveShare {
+    pub token: String,
+    pub kind: String, // "file", "dir", "drop"
+    pub rem_secs: u64,
+    pub count: u32,
+    pub name: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct VideoMeta {
+    pub resolution: String,
+    pub duration: String,
+    pub codec: String,
+    pub size: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct LiveSpeeds {
+    pub hdd_read: String,
+    pub hdd_write: String,
+    pub net_speed: String,
+    pub cpu_load: String,
+}
+
+pub struct SpeedTracker {
+    last_at: Instant,
+    last_disk_r: u64,
+    last_disk_w: u64,
+    last_net_rx: u64,
+    last_net_tx: u64,
+    last_cpu_total: u64,
+    last_cpu_idle: u64,
+}
+
+impl SpeedTracker {
+    pub fn new(disk_name: &str, iface: &str) -> Self {
+        let (r, w) = read_disk_sectors(disk_name);
+        let (rx, tx) = read_net_bytes(iface);
+        let (tot, idle) = read_cpu_jiffies();
+        Self {
+            last_at: Instant::now(),
+            last_disk_r: r,
+            last_disk_w: w,
+            last_net_rx: rx,
+            last_net_tx: tx,
+            last_cpu_total: tot,
+            last_cpu_idle: idle,
+        }
+    }
+
+    pub fn sample(&mut self, disk_name: &str, iface: &str) -> LiveSpeeds {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_at).as_secs_f64().max(0.2);
+        self.last_at = now;
+
+        let (r, w) = read_disk_sectors(disk_name);
+        let (rx, tx) = read_net_bytes(iface);
+        let (tot, idle) = read_cpu_jiffies();
+
+        let dr_bytes = r.saturating_sub(self.last_disk_r) * 512;
+        let dw_bytes = w.saturating_sub(self.last_disk_w) * 512;
+        let n_rx = rx.saturating_sub(self.last_net_rx);
+        let n_tx = tx.saturating_sub(self.last_net_tx);
+        let d_tot = tot.saturating_sub(self.last_cpu_total);
+        let d_idle = idle.saturating_sub(self.last_cpu_idle);
+
+        self.last_disk_r = r;
+        self.last_disk_w = w;
+        self.last_net_rx = rx;
+        self.last_net_tx = tx;
+        self.last_cpu_total = tot;
+        self.last_cpu_idle = idle;
+
+        let cpu_pct = if d_tot > 0 {
+            (((d_tot.saturating_sub(d_idle)) as f64 / d_tot as f64) * 100.0).round() as u32
+        } else {
+            0
+        };
+
+        LiveSpeeds {
+            hdd_read: format!("R {:.1}", (dr_bytes as f64 / dt) / 1_048_576.0),
+            hdd_write: format!("W {:.1}", (dw_bytes as f64 / dt) / 1_048_576.0),
+            net_speed: format!(
+                "{:.1}↓ ↑{:.1}",
+                (n_rx as f64 / dt) / 1_048_576.0,
+                (n_tx as f64 / dt) / 1_048_576.0
+            ),
+            cpu_load: format!("{cpu_pct}% load"),
+        }
+    }
 }
 
 pub fn load_dav_config() -> DavConfig {
-    let mut port: u16 = 8080;
     let mut root = PathBuf::from("/home/dietpi");
+    let mut port = 8080u16;
 
-    if let Ok(content) = fs::read_to_string("/etc/pi-dav.env") {
-        for line in content.lines() {
+    if let Ok(raw) = fs::read_to_string("/etc/pi-dav.env") {
+        for line in raw.lines() {
             let line = line.trim();
-            if let Some(v) = line.strip_prefix("DAV_PORT=") {
-                if let Ok(p) = v.trim().trim_matches('"').parse::<u16>() {
-                    port = p;
-                }
-            } else if let Some(v) = line.strip_prefix("DAV_ROOT=") {
-                let p = v.trim().trim_matches('"');
-                if !p.is_empty() {
-                    root = PathBuf::from(p);
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some((k, v)) = line.split_once('=') {
+                let v = v.trim().trim_matches('"').trim_matches('\'');
+                match k.trim() {
+                    "DAV_ROOT" if !v.is_empty() => root = PathBuf::from(v),
+                    "DAV_PORT" => {
+                        if let Ok(p) = v.parse::<u16>() {
+                            port = p;
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
     }
 
-    DavConfig { port, root }
+    if let Ok(r) = env::var("DAV_ROOT") {
+        if !r.is_empty() {
+            root = PathBuf::from(r);
+        }
+    }
+    if let Ok(p) = env::var("DAV_PORT") {
+        if let Ok(n) = p.parse::<u16>() {
+            port = n;
+        }
+    }
+
+    DavConfig { root, port }
 }
 
 pub fn is_service_active(unit: &str) -> bool {
@@ -45,611 +260,696 @@ pub fn is_service_active(unit: &str) -> bool {
 }
 
 pub fn systemctl_action(action: &str, unit: &str) -> Result<(), String> {
-    let status = Command::new("systemctl")
+    let out = Command::new("systemctl")
         .args([action, unit])
-        .status()
-        .map_err(|e| format!("systemctl error: {e}"))?;
-    if status.success() {
+        .output()
+        .map_err(|e| format!("Exec failed: {e}"))?;
+    if out.status.success() {
         Ok(())
     } else {
-        Err(format!("systemctl {action} failed ({status})"))
+        Err(format!("systemctl {action} failed"))
     }
-}
-
-pub fn power_action(action: &str) {
-    let _ = Command::new("systemctl").arg(action).status();
 }
 
 pub fn get_ipv4_and_iface() -> Option<(String, String)> {
     let out = Command::new("ip")
-        .args(["-4", "-o", "addr", "show", "scope", "global"])
+        .args(["-4", "-o", "route", "get", "1.1.1.1"])
         .output()
         .ok()?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let mut fallback = None;
-    for line in stdout.lines() {
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() >= 4 {
-            let iface = parts[1].to_string();
-            let ip = parts[3].split('/').next().unwrap_or("").to_string();
-            if !ip.is_empty() {
-                if iface.starts_with("wlan") {
-                    return Some((ip, iface));
-                }
-                if fallback.is_none() {
-                    fallback = Some((ip, iface));
-                }
-            }
+    let line = String::from_utf8_lossy(&out.stdout);
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    let mut ip = None;
+    let mut iface = None;
+    for i in 0..parts.len().saturating_sub(1) {
+        if parts[i] == "src" {
+            ip = Some(parts[i + 1].to_string());
+        } else if parts[i] == "dev" {
+            iface = Some(parts[i + 1].to_string());
         }
     }
-    fallback
+    Some((ip?, iface.unwrap_or_else(|| "wlan0".into())))
 }
 
-pub fn get_default_gateway() -> String {
-    let out = match Command::new("ip")
-        .args(["route", "show", "default"])
+pub fn get_tailscale_ip() -> Option<String> {
+    let out = Command::new("tailscale")
+        .args(["ip", "-4"])
         .output()
-    {
-        Ok(o) => o,
-        Err(_) => return "—".into(),
-    };
-    let s = String::from_utf8_lossy(&out.stdout);
-    let parts: Vec<&str> = s.split_whitespace().collect();
-    for i in 0..parts.len().saturating_sub(1) {
-        if parts[i] == "via" {
-            return parts[i + 1].to_string();
-        }
+        .ok()?;
+    if !out.status.success() {
+        return None;
     }
-    "—".into()
+    let ip = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .next()?
+        .trim()
+        .to_string();
+    if ip.starts_with("100.") {
+        Some(ip)
+    } else {
+        None
+    }
 }
 
 pub fn get_wifi_ssid_and_signal(iface: &str) -> (String, String) {
-    let out = match Command::new("iw").args(["dev", iface, "link"]).output() {
-        Ok(o) => o,
-        Err(_) => return ("—".into(), "—".into()),
-    };
-    let s = String::from_utf8_lossy(&out.stdout);
-    if s.contains("Not connected") {
-        return ("Disconnected".into(), "—".into());
-    }
-    let mut ssid = String::from("—");
-    let mut sig = String::from("—");
-    for line in s.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("SSID:") {
-            ssid = rest.trim().to_string();
-        } else if let Some(rest) = trimmed.strip_prefix("signal:") {
-            sig = rest.trim().to_string();
-        }
-    }
+    let ssid = Command::new("iwgetid")
+        .args([iface, "-r"])
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Disconnected".into());
+
+    let sig = fs::read_to_string("/proc/net/wireless")
+        .ok()
+        .and_then(|raw| {
+            raw.lines().find(|l| l.contains(iface)).and_then(|line| {
+                let cols: Vec<&str> = line.split_whitespace().collect();
+                cols.get(3).map(|d| format!("{} dBm", d.trim_end_matches('.')))
+            })
+        })
+        .unwrap_or_else(|| "—".into());
+
     (ssid, sig)
 }
 
 pub fn get_wifi_powersave(iface: &str) -> String {
-    let out = match Command::new("iw")
+    Command::new("iw")
         .args(["dev", iface, "get", "power_save"])
         .output()
-    {
-        Ok(o) => o,
-        Err(_) => return "unknown".into(),
-    };
-    let s = String::from_utf8_lossy(&out.stdout);
-    if s.contains("off") {
-        "off".into()
-    } else if s.contains("on") {
-        "on".into()
-    } else {
-        "unknown".into()
-    }
+        .ok()
+        .map(|o| {
+            let s = String::from_utf8_lossy(&o.stdout);
+            if s.contains("off") {
+                "off".into()
+            } else if s.contains("on") {
+                "on".into()
+            } else {
+                "—".into()
+            }
+        })
+        .unwrap_or_else(|| "—".into())
 }
 
 pub fn disable_wifi_powersave(iface: &str) -> Result<(), String> {
-    let status = Command::new("iw")
+    let out = Command::new("iw")
         .args(["dev", iface, "set", "power_save", "off"])
-        .status()
+        .output()
         .map_err(|e| format!("iw error: {e}"))?;
-    if status.success() {
+    if out.status.success() {
         Ok(())
     } else {
         Err("Failed to disable power_save".into())
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct WifiNetwork {
-    pub ssid: String,
-    pub meta: String,
-    pub signal: i32,
-}
-
-pub fn scan_wifi(iface: &str) -> Vec<WifiNetwork> {
-    let _ = Command::new("wpa_cli")
-        .args(["-i", iface, "scan"].status();out = match Command::new("wpa_cli")
+pub fn scan_wifi(iface: &str) -> Vec<WifiNet> {
+    let cur = get_wifi_ssid_and_signal(iface).0;
+    let _ = Command::new("wpa_cli").args(["-i", iface, "scan"]).output();
+    let out = match Command::new("wpa_cli")
         .args(["-i", iface, "scan_results"])
         .output()
     {
         Ok(o) => o,
         Err(_) => return Vec::new(),
     };
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let mut best: HashMap<String, WifiNetwork> = HashMap::new();
-
-    for line in stdout.lines().skip(1) {
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut nets = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for line in text.lines().skip(1) {
         let cols: Vec<&str> = line.split('\t').collect();
         if cols.len() < 5 {
             continue;
         }
-        let signal = cols[2].trim().parse::<i32>().unwrap_or(-100);
-        let flags = cols[3].trim();
-        let ssid = cols[4].trim().to_string();
-        if ssid.is_empty() || ssid.starts_with("\\x00") {
+        let ssid = cols[4].trim();
+        if ssid.is_empty() || !seen.insert(ssid.to_string()) {
             continue;
         }
-        let sec = if flags.contains("WPA2") || flags.contains("WPA3") {
-            "WPA2/3"
-        } else if flags.contains("WPA") {
-            "WPA"
+        let rssi = cols[2].trim();
+        let connected = ssid == cur;
+        let meta = if connected {
+            format!("Connected · {rssi} dBm")
         } else {
-            "Open"
+            format!("{rssi} dBm")
         };
-        let entry = WifiNetwork {
-            ssid: ssid.clone(),
-            meta: format!("{signal} dBm · {sec}"),
-            signal,
-        };
-        match best.get(&ssid) {
-            Some(existing) if existing.signal >= signal => {}
-            _ => {
-                best.insert(ssid, entry);
-            }
-        }
+        nets.push(WifiNet {
+            ssid: ssid.to_string(),
+            meta,
+            connected,
+        });
     }
-
-    let mut list: Vec<WifiNetwork> = best.into_values().collect();
-    list.sort_by(|a, b| b.signal.cmp(&a.signal));
-    list.truncate(4);
-    list
+    nets.sort_by(|a, b| b.connected.cmp(&a.connected).then(a.ssid.cmp(&b.ssid)));
+    nets.truncate(3);
+    nets
 }
 
-pub fn connect_wifi(iface: &str, ssid: &str, psk: &str) -> Result<(), String> {
+pub fn connect_wifi(iface: &str, ssid: &str, pass: &str) -> Result<(), String> {
     let add = Command::new("wpa_cli")
         .args(["-i", iface, "add_network"])
         .output()
-        .map_err(|e| format!("wpa_cli failed: {e}"))?;
-    let net_id = String::from_utf8_lossy(&add.stdout).trim().to_string();
-    if net_id.parse::<u32>().is_err() {
-        return Err(format!("add_network failed: {net_id}"));
+        .map_err(|e| format!("wpa_cli err: {e}"))?;
+    let id = String::from_utf8_lossy(&add.stdout).trim().to_string();
+    if id.is_empty() {
+        return Err("add_network failed".into());
     }
-
-    let quoted_ssid = format!("\"{}\"", ssid.replace('"', "\\\""));
+    let quoted_ssid = format!("\"{ssid}\"");
     let _ = Command::new("wpa_cli")
-        .args(["-i", iface, "set_network", &net_id, "ssid", &quoted_ssid])
-        .status();
-
-    if psk.is_empty() {
+        .args(["-i", iface, "set_network", &id, "ssid", &quoted_ssid])
+        .output();
+    if pass.is_empty() {
         let _ = Command::new("wpa_cli")
-            .args(["-i", iface, "set_network", &net_id, "key_mgmt", "NONE"])
-            .status();
+            .args(["-i", iface, "set_network", &id, "key_mgmt", "NONE"])
+            .output();
     } else {
-        let quoted_psk = format!("\"{}\"", psk.replace('"', "\\\""));
+        let quoted_pass = format!("\"{pass}\"");
         let _ = Command::new("wpa_cli")
-            .args(["-i", iface, "set_network", &net_id, "psk", &quoted_psk])
-            .status();
+            .args(["-i", iface, "set_network", &id, "psk", &quoted_pass])
+            .output();
     }
-
     let _ = Command::new("wpa_cli")
-        .args(["-i", iface, "enable_network", &net_id])
-        .status();
-    let _ = Command::new("wpa_cli")
-        .args(["-i", iface, "select_network", &net_id])
-        .status();
+        .args(["-i", iface, "select_network", &id])
+        .output();
     let _ = Command::new("wpa_cli")
         .args(["-i", iface, "save_config"])
-        .status();
+        .output();
     Ok(())
 }
 
-#[derive(Clone, Debug)]
-pub struct DiskStatus {
-    pub ok: bool,
-    pub badge: String,
-    pub main: String,
-    pub sub: String,
-    pub ratio: f32,
-    pub detail: String,
-    pub mount_point: Option<PathBuf>,
-}
+// ---------- Root HDD Mount Detection (preserves verified /dev/sda2 fix) ----------
 
-/// Resolve (mount_path, fstype) for a block device, handling root mounts (/dev/root or PARTUUID).
-fn resolve_mount(dev: &str) -> Option<(String, String)> {
-    // 1. Prefer findmnt (handles symlinks, PARTUUID, and /dev/root cleanly)
+fn resolve_mount(dev: &str) -> (Option<String>, String) {
     if let Ok(out) = Command::new("findmnt")
         .args(["-n", "-o", "TARGET,FSTYPE", "-S", dev])
         .output()
     {
         if out.status.success() {
-            let s = String::from_utf8_lossy(&out.stdout);
-            if let Some(line) = s.lines().next() {
-                let cols: Vec<&str> = line.split_whitespace().collect();
-                if cols.len() >= 2 {
-                    return Some((cols[0].to_string(), cols[1].to_string()));
-                }
+            let line = String::from_utf8_lossy(&out.stdout);
+            let mut cols = line.split_whitespace();
+            if let (Some(target), Some(fstype)) = (cols.next(), cols.next()) {
+                return (Some(target.to_string()), fstype.to_string());
             }
         }
     }
 
-    // 2. Fallback: check /proc/mounts directly
-    let mounts = fs::read_to_string("/proc/mounts").ok()?;
-    for line in mounts.lines() {
-        let cols: Vec<&str> = line.split_whitespace().collect();
-        if cols.len() >= 3 && cols[0] == dev {
-            return Some((cols[1].to_string(), cols[2].to_string()));
+    if let Ok(mounts) = fs::read_to_string("/proc/mounts") {
+        for line in mounts.lines() {
+            let cols: Vec<&str> = line.split_whitespace().collect();
+            if cols.len() >= 3 && cols[0] == dev {
+                return (Some(cols[1].to_string()), cols[2].to_string());
+            }
         }
     }
 
-    // 3. Fallback: if root (/) is backed by `dev`, report `/`
     if let Ok(out) = Command::new("findmnt")
         .args(["-n", "-o", "SOURCE,FSTYPE", "/"])
         .output()
     {
         if out.status.success() {
-            let s = String::from_utf8_lossy(&out.stdout);
-            let cols: Vec<&str> = s.split_whitespace().collect();
-            if cols.len() >= 2 && cols[0] == dev {
-                return Some(("/".to_string(), cols[1].to_string()));
+            let line = String::from_utf8_lossy(&out.stdout);
+            let mut cols = line.split_whitespace();
+            if let (Some(src), Some(fstype)) = (cols.next(), cols.next()) {
+                if src == dev || fs::canonicalize(src).ok() == fs::canonicalize(dev).ok() {
+                    return (Some("/".to_string()), fstype.to_string());
+                }
             }
         }
     }
 
-    None
+    (None, "unknown".to_string())
 }
 
 pub fn probe_hdd(dev: &str) -> DiskStatus {
-    let (mount_path, fstype) = match resolve_mount(dev) {
-        Some(f) => f,
-        None => {
-            let dev_exists = Path::new(dev).exists();
-            return DiskStatus {
-                ok: false,
-                badge: if dev_exists { "UNMTD" } else { "GONE" }.into(),
-                main: if dev_exists {
-                    "Not mounted".into()
-                } else {
-                    "Bridge dropped".into()
-                },
-                sub: if dev_exists {
-                    format!("{dev} ready")
-                } else {
-                    "Power-cycle USB HDD".into()
-                },
-                ratio: 0.0,
-                detail: format!("{dev} · unmounted"),
-                mount_point: None,
-            };
-        }
-    };
-
-    // Quick metadata read check to catch Norelsys NS1068 I/O error drops
-    if let Err(err) = fs::read_dir(&mount_path) {
+    let (mount_point, fstype) = resolve_mount(dev);
+    let Some(mp) = mount_point else {
         return DiskStatus {
             ok: false,
-            badge: "I/O ERR".into(),
-            main: "Bridge dropped".into(),
-            sub: format!("{err}").chars().take(26).collect(),
-            ratio: 1.0,
-            detail: format!("{dev} · I/O error"),
-            mount_point: Some(PathBuf::from(mount_path)),
+            badge: "OFFLINE".into(),
+            main: "Not mounted".into(),
+            sub: format!("{dev} not found"),
+            ratio: 0.0,
+            detail: "Unmounted".into(),
+            mount_point: None,
+        };
+    };
+
+    let df = Command::new("df")
+        .args(["-B1", &mp])
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default();
+
+    let Some(line) = df.lines().nth(1) else {
+        return DiskStatus {
+            ok: true,
+            badge: fstype.to_uppercase(),
+            main: "Mounted".into(),
+            sub: mp.clone(),
+            ratio: 0.0,
+            detail: format!("{dev} · {mp}"),
+            mount_point: Some(mp),
+        };
+    };
+
+    let cols: Vec<&str> = line.split_whitespace().collect();
+    if cols.len() < 4 {
+        return DiskStatus {
+            ok: true,
+            badge: fstype.to_uppercase(),
+            main: "Mounted".into(),
+            sub: mp.clone(),
+            ratio: 0.0,
+            detail: format!("{dev} · {mp}"),
+            mount_point: Some(mp),
         };
     }
 
-    let df = Command::new("df")
-        .args(["-B1", "--output=size,used,avail", &mount_path])
-        .output();
-
-    let role = if mount_path == "/" { "root" } else { "data" };
-
-    if let Ok(out) = df {
-        let s = String::from_utf8_lossy(&out.stdout);
-        if let Some(line) = s.lines().nth(1) {
-            let nums: Vec<f64> = line
-                .split_whitespace()
-                .filter_map(|t| t.parse::<f64>().ok())
-                .collect();
-            if nums.len() == 3 && nums[0] > 0.0 {
-                let total_gb = nums[0] / 1_073_741_824.0;
-                let used_gb = nums[1] / 1_073_741_824.0;
-                let free_gb = nums[2] / 1_073_741_824.0;
-                let ratio = (nums[1] / nums[0]).clamp(0.0, 1.0) as f32;
-                return DiskStatus {
-                    ok: true,
-                    badge: "OK".into(),
-                    main: format!("{free_gb:.0} GB free"),
-                    sub: format!("{used_gb:.0} / {total_gb:.0} GB · {fstype}"),
-                    ratio,
-                    detail: format!("{dev} · {mount_path} ({role})"),
-                    mount_point: Some(PathBuf::from(mount_path)),
-                };
-            }
-        }
-    }
+    let total_b: f64 = cols[1].parse().unwrap_or(0.0);
+    let used_b: f64 = cols[2].parse().unwrap_or(0.0);
+    let avail_b: f64 = cols[3].parse().unwrap_or(0.0);
+    let ratio = if total_b > 0.0 {
+        (used_b / total_b) as f32
+    } else {
+        0.0
+    };
+    let gb = 1_073_741_824.0;
+    let pct = (ratio * 100.0).round() as u32;
 
     DiskStatus {
         ok: true,
-        badge: "OK".into(),
-        main: "Mounted".into(),
-        sub: format!("{mount_path} · {fstype}"),
-        ratio: 0.0,
-        detail: format!("{dev} · {mount_path} ({role})"),
-        mount_point: Some(PathBuf::from(mount_path)),
+        badge: fstype.to_uppercase(),
+        main: format!("{:.1} GB free", avail_b / gb),
+        sub: format!("{:.1} / {:.1} GB used ({pct}%)", used_b / gb, total_b / gb),
+        ratio,
+        detail: format!("{dev} at {mp} ({fstype})"),
+        mount_point: Some(mp),
     }
 }
 
 pub fn safe_eject_hdd(dev: &str) -> Result<String, String> {
     let status = probe_hdd(dev);
-    if status.mount_point.as_deref() == Some(Path::new("/")) {
-        return Err("OS root disk — use Shutdown".into());
+    if status.mount_point.as_deref() == Some("/") {
+        return Err("OS root disk — use Shut Down".into());
     }
-    let _ = systemctl_action("stop", "pi-dav");
+    let Some(mp) = status.mount_point else {
+        return Err("HDD not mounted".into());
+    };
     let _ = Command::new("sync").status();
-    let res = Command::new("umount")
-        .arg(dev)
-        .status()
+    let out = Command::new("umount")
+        .arg(&mp)
+        .output()
         .map_err(|e| format!("umount error: {e}"))?;
-    if res.success() {
-        Ok("SAFE TO UNPL
-                UG".into())
-                .next()
-                
-                
+    if out.status.success() {
+        Ok(format!("Unmounted {mp}"))
     } else {
-        Err("umount busy
-                 / failed".into())
-                .next()
-                
-                
+        Err("HDD busy — stop pi-dav first".into())
     }
+}
+
+pub fn check_storage_health() -> Option<String> {
+    let out = Command::new("dmesg").args(["--level=err,warn", "-T"]).output().ok()?;
+    let txt = String::from_utf8_lossy(&out.stdout);
+    for line in txt.lines().rev().take(80) {
+        let low = line.to_ascii_lowercase();
+        if low.contains("usb disconnect") || low.contains("i/o error, dev sd") || low.contains("ext4-fs error") {
+            return Some("USB/HDD warning in kernel log".into());
+        }
+    }
+    None
+}
+
+// ---------- Telemetry ----------
+
+pub fn is_low_power() -> bool {
+    Command::new("vcgencmd")
+        .arg("get_throttled")
+        .output()
+        .ok()
+        .and_then(|o| {
+            let s = String::from_utf8_lossy(&o.stdout);
+            let hex = s.trim().split('=').nth(1)?.trim_start_matches("0x");
+            let val = u32::from_str_radix(hex, 16).ok()?;
+            Some((val & 0x5) != 0 || (val & 0x50000) != 0)
+        })
+        .unwrap_or(false)
 }
 
 pub fn get_cpu_temp() -> String {
-    match fs::read_to_string("/sys/class/thermal/thermal_zone0/temp") {
-        Ok(s) => match s.trim().parse::<f32>() {
-            Ok(milli) => format!("{:.1} °C", milli / 1000.0),
-            Err(_) => "—".into(),
-        },
-        Err(_) => "—".into(),
-    }
+    fs::read_to_string("/sys/class/thermal/thermal_zone0/temp")
+        .ok()
+        .and_then(|s| s.trim().parse::<f32>().ok())
+        .map(|milli| format!("{:.0}°C", milli / 1000.0))
+        .unwrap_or_else(|| "—".into())
 }
 
 pub fn get_ram_usage() -> String {
-    let content = match fs::read_to_string("/proc/meminfo") {
-        Ok(c) => c,
-        Err(_) => return "—".into(),
-    };
+    let raw = fs::read_to_string("/proc/meminfo").unwrap_or_default();
     let mut total_kb = 0u64;
     let mut avail_kb = 0u64;
-    for line in content.lines() {
-        if let Some(v) = line.strip_prefix("MemTotal:") {
-            total_kb = v.split_whitespace().next().and_then(|x| x.parse().ok()).unwrap_or(0);
-        } else if let Some(v) = line.strip_prefix("MemAvailable:") {
-            avail_kb = v.split_whitespace().next().and_then(|x| x.parse().ok()).unwrap_or(0);
+    for line in raw.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            total_kb = rest.split_whitespace().next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            avail_kb = rest.split_whitespace().next().and_then(|v| v.parse().ok()).unwrap_or(0);
         }
     }
-    if total_kb == 0 {
-        return "—".into();
-    }
     let used_mb = total_kb.saturating_sub(avail_kb) / 1024;
-    let total_mb = total_kb / 1024;
-    format!("{used_mb} / {total_mb} MB")
+    format!("{used_mb}M")
 }
 
 pub fn get_uptime() -> String {
-    let content = match fs::read_to_string("/proc/uptime") {
-        Ok(c) => c,
-        Err(_) => return "—".into(),
-    };
-    let secs = content
+    let raw = fs::read_to_string("/proc/uptime").unwrap_or_default();
+    let secs = raw
         .split_whitespace()
         .next()
-        .and_then(|x| x.parse::<f64>().ok())
+        .and_then(|s| s.parse::<f64>().ok())
         .unwrap_or(0.0) as u64;
     let days = secs / 86_400;
-    let hours = (secs % 86_400) / 3_600;
+    let hrs = (secs % 86_400) / 3_600;
     let mins = (secs % 3_600) / 60;
     if days > 0 {
-        format!("{days}d {hours}h {mins}m")
-    } else if hours > 0 {
-        format!("{hours}h {mins}m")
+        format!("{days}d {hrs}h")
     } else {
-        format!("{mins}m")
+        format!("{hrs}h {mins}m")
     }
-}
-
-pub fn is_low_power() -> bool {
-    let out = match Command::new("vcgencmd").arg("get_throttled").output() {
-        Ok(o) => o,
-        Err(_) => return false,
-    };
-    let s = String::from_utf8_lossy(&out.stdout);
-    if let Some(hex) = s.trim().split('=').nth(1) {
-        let stripped = hex.trim_start_matches("0x");
-        if let Ok(val) = u32::from_str_radix(stripped, 16) {
-            return (val & 0x1) != 0 || (val & 0x10000) != 0;
-        }
-    }
-    false
 }
 
 pub fn get_recent_logs() -> String {
-    let out = match Command::new("journalctl")
-        .args(["-u", "pi-dav", "-n", "6", "--no-pager", "-o", "cat"])
+    Command::new("journalctl")
+        .args(["-u", "pi-dav", "-n", "7", "--no-pager", "-o", "cat"])
         .output()
-    {
-        Ok(o) => o,
-        Err(e) => return format!("Failed to read logs: {e}"),
-    };
-    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if text.is_empty() {
-        "No recent log lines.".into()
+        .ok()
+        .map(|o| {
+            let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            if s.is_empty() {
+                "No log entries yet.".into()
+            } else {
+                s
+            }
+        })
+        .unwrap_or_else(|| "Unable to read journalctl.".into())
+}
+
+pub fn set_fb_blank(path: &str, blank: bool) {
+    let _ = fs::write(path, if blank { "1\n" } else { "0\n" });
+}
+
+pub fn power_action(action: &str) {
+    let _ = Command::new("systemctl").arg(action).spawn();
+}
+
+// ---------- File Classification, Directory Listing & Previews ----------
+
+pub fn file_kind(name: &str, is_dir: bool) -> String {
+    if is_dir {
+        return "folder".into();
+    }
+    let ext = Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "rs" | "py" | "js" | "ts" | "jsx" | "tsx" | "c" | "cpp" | "h" | "go" | "sh" | "html" | "css" | "slint" => "code",
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" => "image",
+        "mp4" | "mkv" | "webm" | "mov" | "avi" => "video",
+        "mp3" | "wav" | "flac" | "ogg" | "m4a" => "audio",
+        "zip" | "tar" | "gz" | "xz" | "7z" | "rar" => "archive",
+        "toml" | "json" | "yaml" | "yml" | "ini" | "conf" | "env" => "config",
+        _ => {
+            if name.starts_with('.') {
+                "config"
+            } else {
+                "text"
+            }
+        }
+    }
+    .into()
+}
+
+pub fn format_size(bytes: u64) -> String {
+    if bytes >= 1_073_741_824 {
+        format!("{:.1} GB", bytes as f64 / 1_073_741_824.0)
+    } else if bytes >= 1_048_576 {
+        format!("{:.1} MB", bytes as f64 / 1_048_576.0)
+    } else if bytes >= 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
     } else {
-        text
+        format!("{bytes} B")
     }
 }
 
-pub fn set_fb_blank(fb_blank_path: &str, blank: bool) {
-    let val = if blank { "1" } else { "0" };
-    let _ = fs::write(fb_blank_path, val);
-}
-
-#[derive(Clone, Debug)]
-pub struct FileEntry {
-    pub name: String,
-    pub path: PathBuf,
-    pub size: String,
-    pub is_dir: bool,
-}
-
-fn format_bytes(b: u64) -> String {
-    if b >= 1_073_741_824 {
-        format!("{:.1} GB", b as f64 / 1_073_741_824.0)
-    } else if b >= 1_048_576 {
-        format!("{:.1} MB", b as f64 / 1_048_576.0)
-    } else if b >= 1024 {
-        format!("{:.0} KB", b as f64 / 1024.0)
-    } else {
-        format!("{b} B")
-    }
-}
-
-pub fn list_directory(dir: &Path) -> Vec<FileEntry> {
+pub fn list_directory_sorted(dir: &Path, show_hidden: bool, sort_mode: u8) -> Vec<FileEntry> {
     let mut entries = Vec::new();
-    let rd = match fs::read_dir(dir) {
-        Ok(r) => r,
-        Err(_) => return entries,
+    let Ok(rd) = fs::read_dir(dir) else {
+        return entries;
     };
-
     for item in rd.flatten() {
-        let path = item.path();
-        let meta = match item.metadata() {
-            Ok(m) => m,
-            Err(_) => continue,
-        };
-        let is_dir = meta.is_dir();
         let name = item.file_name().to_string_lossy().to_string();
+        if !show_hidden && name.starts_with('.') {
+            continue;
+        }
+        let path = item.path();
+        let meta = item.metadata().ok();
+        let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+        let raw_size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+        let modified_secs = meta
+            .as_ref()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let kind = file_kind(&name, is_dir);
         let size = if is_dir {
-            "—".into()
+            "Folder".into()
         } else {
-            format_bytes(meta.len())
+            format_size(raw_size)
         };
         entries.push(FileEntry {
             name,
             path,
             size,
+            raw_size,
+            modified_secs,
             is_dir,
+            kind,
         });
     }
 
-    entries.sort_by(|a, b| match (a.is_dir, b.is_dir) {
-        (true, false) => std::cmp::Ordering::Less,
-        (false, true) => std::cmp::Ordering::Greater,
-        _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+    entries.sort_by(|a, b| {
+        b.is_dir.cmp(&a.is_dir).then_with(|| match sort_mode {
+            1 => b.raw_size.cmp(&a.raw_size),          // Size
+            2 => b.modified_secs.cmp(&a.modified_secs), // Newest
+            _ => a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()), // Name
+        })
     });
     entries
 }
 
-pub struct SpeedTracker {
-    last_time: Instant,
-    last_disk_read_sec: u64,
-    last_disk_write_sec: u64,
-    last_net_rx: u64,
-    last_net_tx: u64,
-    last_cpu_total: u64,
-    last_cpu_idle: u64,
+pub fn read_text_preview(path: &Path) -> Vec<String> {
+    const MAX_BYTES: usize = 65_536;
+    let Ok(data) = fs::read(path) else {
+        return vec!["Unable to read file.".into()];
+    };
+    let slice = if data.len() > MAX_BYTES {
+        &data[..MAX_BYTES]
+    } else {
+        &data
+    };
+    let text = String::from_utf8_lossy(slice);
+    let mut lines: Vec<String> = text.lines().map(|l| l.replace('\t', "  ")).collect();
+    if lines.is_empty() {
+        lines.push("(empty file)".into());
+    }
+    if data.len() > MAX_BYTES {
+        lines.push("--- truncated at 64 KB ---".into());
+    }
+    lines
 }
 
-#[derive(Clone, Debug)]
-pub struct Speeds {
-    pub hdd_read: String,
-    pub hdd_write: String,
-    pub net_speed: String,
-    pub cpu_load: String,
+pub fn load_image_preview(path: &Path, max_w: u32, max_h: u32) -> Result<(Vec<u8>, u32, u32, String), String> {
+    let meta = fs::metadata(path).map_err(|e| format!("Stat error: {e}"))?;
+    if meta.len() > 20 * 1024 * 1024 {
+        return Err("Image > 20 MB (skipped for RAM safety)".into());
+    }
+    let img = image::open(path).map_err(|e| format!("Decode error: {e}"))?;
+    let info = format!("{}×{} · {}", img.width(), img.height(), format_size(meta.len()));
+    let resized = img.resize(max_w, max_h, FilterType::Triangle).to_rgb8();
+    let (w, h) = resized.dimensions();
+    Ok((resized.into_raw(), w, h, info))
 }
 
-impl SpeedTracker {
-    pub fn new(disk_name: &str, iface: &str) -> Self {
-        let (dr, dw) = read_disk_sectors(disk_name);
-        let (rx, tx) = read_net_bytes(iface);
-        let (ct, ci) = read_cpu_stat();
-        Self {
-            last_time: Instant::now(),
-            last_disk_read_sec: dr,
-            last_disk_write_sec: dw,
-            last_net_rx: rx,
-            last_net_tx: tx,
-            last_cpu_total: ct,
-            last_cpu_idle: ci,
+pub fn probe_video_meta(path: &Path) -> VideoMeta {
+    let raw_size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let fallback = VideoMeta {
+        resolution: "Unknown".into(),
+        duration: "—".into(),
+        codec: "Video file".into(),
+        size: format_size(raw_size),
+    };
+    let Ok(out) = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=codec_name,width,height",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+            &path.to_string_lossy(),
+        ])
+        .output()
+    else {
+        return fallback;
+    };
+    if !out.status.success() {
+        return fallback;
+    }
+    let lines: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    if lines.len() >= 3 {
+        let codec = lines[0].to_uppercase();
+        let res = format!("{}×{}", lines[1], lines[2]);
+        let dur = lines
+            .get(3)
+            .and_then(|d| d.parse::<f64>().ok())
+            .map(|s| {
+                let total = s.round() as u64;
+                format!("{:02}:{:02}", total / 60, total % 60)
+            })
+            .unwrap_or_else(|| "—".into());
+        VideoMeta {
+            resolution: res,
+            duration: dur,
+            codec,
+            size: format_size(raw_size),
+        }
+    } else {
+        fallback
+    }
+}
+
+// ---------- QR Code RGB8 Generator ----------
+
+pub fn generate_qr_rgb(text: &str) -> Option<(Vec<u8>, u32)> {
+    let code = QrCode::new(text.as_bytes()).ok()?;
+    let side = code.width() as u32;
+    let quiet = 2u32;
+    let total = side + quiet * 2;
+    let mut rgb = vec![255u8; (total * total * 3) as usize];
+    for y in 0..side {
+        for x in 0..side {
+            if code[(x as usize, y as usize)] == qrcode::Color::Dark {
+                let idx = (((y + quiet) * total + (x + quiet)) * 3) as usize;
+                rgb[idx] = 0;
+                rgb[idx + 1] = 0;
+                rgb[idx + 2] = 0;
+            }
         }
     }
+    Some((rgb, total))
+}
 
-    pub fn sample(&mut self, disk_name: &str, iface: &str) -> Speeds {
-        let now = Instant::now();
-        let dt = now.duration_since(self.last_time).as_secs_f64().max(0.2);
-        self.last_time = now;
+// ---------- Unix Control Socket Client (/run/pi-dav.sock) ----------
 
-        let (dr, dw) = read_disk_sectors(disk_name);
-        let (rx, tx) = read_net_bytes(iface);
-        let (ct, ci) = read_cpu_stat();
+fn sock_path() -> String {
+    env::var("PI_DAV_SOCK").unwrap_or_else(|_| "/run/pi-dav.sock".into())
+}
 
-        let r_mb = (dr.saturating_sub(self.last_disk_read_sec) as f64 * 512.0) / dt / 1_048_576.0;
-        let w_mb = (dw.saturating_sub(self.last_disk_write_sec) as f64 * 512.0) / dt / 1_048_576.0;
-        let rx_mb = (rx.saturating_sub(self.last_net_rx) as f64) / dt / 1_048_576.0;
-        let tx_mb = (tx.saturating_sub(self.last_net_tx) as f64) / dt / 1_048_576.0;
-
-        let dtot = ct.saturating_sub(self.last_cpu_total);
-        let didle = ci.saturating_sub(self.last_cpu_idle);
-        let cpu_pct = if dtot > 0 {
-            ((dtot.saturating_sub(didle)) as f64 / dtot as f64 * 100.0).clamp(0.0, 100.0)
-        } else {
-            0.0
-        };
-
-        self.last_disk_read_sec = dr;
-        self.last_disk_write_sec = dw;
-        self.last_net_rx = rx;
-        self.last_net_tx = tx;
-        self.last_cpu_total = ct;
-        self.last_cpu_idle = ci;
-
-        Speeds {
-            hdd_read: format!("{r_mb:.1} MB/s"),
-            hdd_write: format!("{w_mb:.1} MB/s"),
-            net_speed: format!("{rx_mb:.1} / {tx_mb:.1} MB/s"),
-            cpu_load: format!("{cpu_pct:.0}%"),
-        }
+#[cfg(unix)]
+pub fn sock_cmd(cmd: &str) -> Result<String, String> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+    let mut stream = UnixStream::connect(sock_path())
+        .map_err(|_| "pi-dav share socket offline".to_string())?;
+    stream
+        .write_all(format!("{cmd}\n").as_bytes())
+        .map_err(|e| format!("Send error: {e}"))?;
+    let mut reader = BufReader::new(stream);
+    let mut resp = String::new();
+    reader
+        .read_line(&mut resp)
+        .map_err(|e| format!("Read error: {e}"))?;
+    let trimmed = resp.trim().to_string();
+    if let Some(rest) = trimmed.strip_prefix("OK\t") {
+        Ok(rest.to_string())
+    } else if let Some(err) = trimmed.strip_prefix("ERR\t") {
+        Err(err.to_string())
+    } else {
+        Err("Invalid response".into())
     }
 }
+
+#[cfg(not(unix))]
+pub fn sock_cmd(_cmd: &str) -> Result<String, String> {
+    Err("Unix socket unavailable".into())
+}
+
+pub fn create_share(path: &Path, ttl_secs: u64, one_shot: bool) -> Result<String, String> {
+    let max_dl = if one_shot { "1" } else { "0" };
+    let resp = sock_cmd(&format!("CREATE_SHARE\t{ttl_secs}\t{max_dl}\t{}", path.display()))?;
+    Ok(resp.split('\t').next().unwrap_or("").to_string())
+}
+
+pub fn create_drop(dir: &Path, ttl_secs: u64) -> Result<String, String> {
+    let resp = sock_cmd(&format!("CREATE_DROP\t{ttl_secs}\t{}", dir.display()))?;
+    Ok(resp.split('\t').next().unwrap_or("").to_string())
+}
+
+pub fn list_active_shares() -> Vec<ActiveShare> {
+    let Ok(raw) = sock_cmd("LIST") else {
+        return Vec::new();
+    };
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    raw.split(';')
+        .filter_map(|row| {
+            let mut cols = row.splitn(5, '|');
+            Some(ActiveShare {
+                token: cols.next()?.to_string(),
+                kind: cols.next()?.to_string(),
+                rem_secs: cols.next()?.parse().ok()?,
+                count: cols.next()?.parse().ok()?,
+                name: cols.next()?.to_string(),
+            })
+        })
+        .collect()
+}
+
+pub fn revoke_share(token: &str) -> Result<(), String> {
+    let _ = sock_cmd(&format!("REVOKE\t{token}"))?;
+    Ok(())
+}
+
+pub fn revoke_all_shares() -> Result<(), String> {
+    let _ = sock_cmd("REVOKE_ALL")?;
+    Ok(())
+}
+
+// ---------- Proc Helpers ----------
 
 fn read_disk_sectors(disk_name: &str) -> (u64, u64) {
-    let content = match fs::read_to_string("/proc/diskstats") {
-        Ok(c) => c,
-        Err(_) => return (0, 0),
-    };
-    for line in content.lines() {
+    let raw = fs::read_to_string("/proc/diskstats").unwrap_or_default();
+    for line in raw.lines() {
         let cols: Vec<&str> = line.split_whitespace().collect();
         if cols.len() >= 10 && cols[2] == disk_name {
-            let read_sec = cols[5].parse::<u64>().unwrap_or(0);
-            let write_sec = cols[9].parse::<u64>().unwrap_or(0);
-            return (read_sec, write_sec);
+            let r = cols[5].parse::<u64>().unwrap_or(0);
+            let w = cols[9].parse::<u64>().unwrap_or(0);
+            return (r, w);
         }
     }
     (0, 0)
 }
 
 fn read_net_bytes(iface: &str) -> (u64, u64) {
-    let content = match fs::read_to_string("/proc/net/dev") {
-        Ok(c) => c,
-        Err(_) => return (0, 0),
-    };
-    for line in content.lines().skip(2) {
+    let raw = fs::read_to_string("/proc/net/dev").unwrap_or_default();
+    for line in raw.lines() {
         if let Some((name, rest)) = line.split_once(':') {
             if name.trim() == iface {
                 let cols: Vec<&str> = rest.split_whitespace().collect();
@@ -664,44 +964,19 @@ fn read_net_bytes(iface: &str) -> (u64, u64) {
     (0, 0)
 }
 
-fn read_cpu_stat() -> (u64, u64) {
-    let content = match fs::read_to_string("/proc/stat") {
-        Ok(c) => c,
-        Err(_) => return (0, 0),
-    };
-    if let Some(first) = content.lines().next() {
-        let nums: Vec<u64> = first
+fn read_cpu_jiffies() -> (u64, u64) {
+    let raw = fs::read_to_string("/proc/stat").unwrap_or_default();
+    if let Some(line) = raw.lines().next() {
+        let vals: Vec<u64> = line
             .split_whitespace()
             .skip(1)
-            .filter_map(|x| x.parse::<u64>().ok())
+            .filter_map(|v| v.parse().ok())
             .collect();
-        if nums.len() >= 4 {
-            let total: u64 = nums.iter().sum();
-            let idle = nums[3] + nums.get(4).copied().unwrap_or(0);
-            return (total, idle);
+        if vals.len() >= 4 {
+            let tot: u64 = vals.iter().sum();
+            let idle = vals[3] + vals.get(4).copied().unwrap_or(0);
+            return (tot, idle);
         }
     }
     (0, 0)
-}
-
-/// Generate a high-contrast black/white RGB8 QR bitmap with quiet zone.
-pub fn generate_qr_rgb(data: &str) -> Option<(Vec<u8>, u32)> {
-    let code = QrCode::new(data.as_bytes()).ok()?;
-    let width = code.width();
-    let quiet = 2usize;
-    let total = width + quiet * 2;
-    let mut rgb = vec![255u8; total * total * 3];
-
-    for y in 0..width {
-        for x in 0..width {
-            if code[(x, y)] == qrcode::Color::Dark {
-                let idx = ((y + quiet) * total + (x + quiet)) * 3;
-                rgb[idx] = 0;
-                rgb[idx + 1] = 0;
-                rgb[idx + 2] = 0;
-            }
-        }
-    }
-
-    Some((rgb, total as u32))
 }

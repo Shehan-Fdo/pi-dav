@@ -1,742 +1,1305 @@
 import { Theme } from "theme.slint";
-import { TapButton, TabButton, StatusPill, KeyBtn } from "components.slint";
+import { Icon, FileIconBadge } from "icons.slint";
+import { PillBtn, SegBtn, IosSwitch, TabItem } from "components.slint";
 
 export struct FileRowData {
     name: string,
     size: string,
+    kind: string,
     is-dir: bool,
 }
 
 export struct WifiRowData {
     ssid: string,
     meta: string,
+    connected: bool,
+}
+
+export struct ShareRowData {
+    token: string,
+    name: string,
+    meta: string,
+    kind: string,
 }
 
 export component DashboardWindow inherits Window {
     width: 480px;
     height: 320px;
     background: Theme.bg;
-    title: "pi-dav";
+    title: "pi-dav-ui";
 
-    // Navigation & overlays
-    // active-tab: 0=Status, 1=Files, 2=Wi-Fi, 3=Sys
+    // Navigation & State
     in-out property <int> active-tab: 0;
-    in-out property <bool> show-qr: false;
-    in-out property <bool> show-logs: false;
-    in-out property <bool> show-keyboard: false;
     in-out property <bool> screen-blanked: false;
     in-out property <string> toast-text: "";
+    in-out property <bool> light-mode: false;
+    in-out property <float> dim-opacity: 0.0;
 
     // Status properties
-    in property <bool> service-running: false;
-    in property <bool> low-power: false;
-    in property <string> dav-url: "Checking...";
-    in property <string> iface-badge: "wlan0";
-    in property <bool> net-online: false;
+    in-out property <bool> service-running: false;
+    in-out property <bool> net-online: false;
+    in-out property <bool> low-power: false;
+    in-out property <string> dav-url: "Checking...";
+    in-out property <string> tailscale-ip: "";
+    in-out property <bool> use-tailscale-qr: false;
+    in-out property <string> iface-badge: "OFFLINE";
+    in-out property <string> clock-text: "";
+    in-out property <string> storage-warn: "";
+    in-out property <int> active-share-count: 0;
 
-    in property <string> hdd-badge: "OK";
-    in property <bool> hdd-ok: true;
-    in property <string> hdd-main: "—";
-    in property <string> hdd-sub: "—";
-    in property <float> hdd-ratio: 0.0;
-    in property <string> hdd-read: "0.0 MB/s";
-    in property <string> hdd-write: "0.0 MB/s";
+    in-out property <bool> hdd-ok: false;
+    in-out property <string> hdd-badge: "OFFLINE";
+    in-out property <string> hdd-main: "Not mounted";
+    in-out property <string> hdd-sub: "—";
+    in-out property <float> hdd-ratio: 0.0;
+    in-out property <string> hdd-read: "R 0.0";
+    in-out property <string> hdd-write: "W 0.0";
+    in-out property <string> net-speed: "0.0↓ ↑0.0";
+    in-out property <string> cpu-temp: "—";
+    in-out property <string> cpu-load: "0% load";
+    in-out property <string> ram-used: "—";
+    in-out property <string> uptime-text: "—";
 
-    in property <string> net-speed: "0.0 / 0.0 MB/s";
-    in property <string> cpu-temp: "—";
-    in property <string> cpu-load: "—";
-    in property <string> ram-used: "—";
-    in property <string> uptime-text: "—";
+    // Files properties
+    in-out property <string> file-path: "/home/dietpi";
+    in-out property <string> file-page-info: "1/1";
+    in-out property <string> sort-label: "Name";
+    in-out property <[FileRowData]> file-rows: [];
 
-    // Details / Sys tab
-    in property <string> det-service: "unknown";
-    in property <string> det-root: "/home/dietpi";
-    in property <string> det-hdd: "—";
-    in property <string> det-gw: "—";
-    in property <string> det-powersave: "unknown";
-    in property <string> logs-text: "Tap Refresh to load logs.";
-    in property <image> qr-image;
+    // Wi-Fi properties
+    in-out property <string> wifi-current-ssid: "—";
+    in-out property <string> wifi-current-sig: "—";
+    in-out property <bool> wifi-powersave-off: false;
+    in-out property <[WifiRowData]> wifi-rows: [];
 
-    // File manager
-    in property <string> file-path: "/home/dietpi";
-    in property <string> file-page-info: "Page 1/1";
-    in property <[FileRowData]> file-rows: [];
+    // Settings properties
+    in-out property <bool> show-hidden: false;
+    in-out property <int> sleep-secs: 180;
+    in-out property <int> default-exp-secs: 900;
+    in-out property <bool> default-one-shot: false;
+    in-out property <int> brightness-pct: 100;
 
-    // Wi-Fi list
-    in property <string> wifi-current-ssid: "—";
-    in property <string> wifi-current-sig: "—";
-    in property <[WifiRowData]> wifi-rows: [];
+    // Sys armed confirms
+    in-out property <bool> reboot-armed: false;
+    in-out property <bool> shutdown-armed: false;
+    in-out property <bool> eject-armed: false;
+    in-out property <bool> hdd-is-root: true;
 
-    // On-screen keyboard
+    // Overlays
+    in-out property <bool> show-qr: false;
+    in-out property <image> qr-image;
+
+    in-out property <bool> show-share: false;
+    in-out property <string> share-title: "Quick Share";
+    in-out property <string> share-name: "";
+    in-out property <string> share-sub: "";
+    in-out property <string> share-url: "";
+    in-out property <string> share-timer: "";
+    in-out property <string> share-token: "";
+    in-out property <bool> share-is-drop: false;
+    in-out property <image> share-qr-image;
+
+    in-out property <bool> show-shares-list: false;
+    in-out property <[ShareRowData]> active-shares: [];
+
+    in-out property <bool> show-preview: false;
+    in-out property <string> pv-mode: "text"; // "text" | "image" | "video" | "info"
+    in-out property <string> pv-title: "";
+    in-out property <string> pv-body-text: "";
+    in-out property <bool> pv-wrap: true;
+    in-out property <string> pv-page-info: "1/1";
+    in-out property <image> pv-image;
+    in-out property <string> pv-meta-1: "";
+    in-out property <string> pv-meta-2: "";
+    in-out property <string> pv-meta-3: "";
+    in-out property <string> pv-meta-4: "";
+    in-out property <string> pv-kind: "text";
+
+    in-out property <bool> show-logs: false;
+    in-out property <string> logs-text: "";
+
+    in-out property <bool> show-keyboard: false;
     in-out property <string> kb-ssid: "";
     in-out property <string> kb-value: "";
     in-out property <bool> kb-masked: true;
     in-out property <bool> kb-shift: false;
     in-out property <bool> kb-symbols: false;
 
-    // 2-tap confirm states
-    in property <bool> shutdown-armed: false;
-    in property <bool> reboot-armed: false;
-    in property <bool> eject-armed: false;
-
-    // Callbacks into Rust
+    // Callbacks
     callback user-activity();
     callback switch-tab(int);
     callback toggle-service();
-    callback restart-service();
-    callback refresh-now();
     callback open-qr();
-    callback open-logs();
-    callback refresh-logs();
+    callback toggle-qr-source();
+    callback refresh-now();
+
     callback file-tap(int);
+    callback file-share(int);
     callback file-up();
     callback file-prev();
     callback file-next();
+    callback file-cycle-sort();
+    callback share-cur-folder();
+    callback drop-cur-folder();
+
+    callback pv-prev();
+    callback pv-next();
+    callback pv-toggle-wrap();
+    callback pv-share();
+
+    callback share-set-expiry(int, bool);
+    callback share-revoke();
+    callback open-active-shares();
+    callback revoke-share-token(string);
+    callback revoke-all-shares();
+
     callback wifi-scan();
-    callback wifi-powersave-off();
+    callback wifi-powersave-toggle();
     callback wifi-select(string);
     callback kb-connect(string, string);
+
+    callback set-light-mode(bool);
+    callback toggle-hidden();
+    callback set-sleep-secs(int);
+    callback set-default-exp(int, bool);
+    callback set-brightness(int);
+
+    callback open-logs();
+    callback refresh-logs();
     callback rescan-hdd();
     callback eject-hdd();
+    callback sleep-now();
     callback tap-reboot();
     callback tap-shutdown();
 
-    // Main UI container
-    VerticalLayout {
-        padding: 7px;
-        spacing: 5px;
+    // Sync light mode to global Theme
+    changed light-mode => { Theme.light = root.light-mode; }
 
-        // Shared header (hidden while keyboard/QR/logs overlay is open)
-        if !root.show-keyboard && !root.show-qr && !root.show-logs: HorizontalLayout {
-            height: 40px;
-            spacing: 6px;
-            alignment: space-between;
-
-            HorizontalLayout {
-                spacing: 6px;
-                alignment: start;
-
-                Text {
-                    text: "pi-dav";
-                    color: Theme.text;
-                    font-size: 15px;
-                    font-weight: 700;
-                    vertical-alignment: center;
-                }
-
-                StatusPill {
-                    y: 9px;
-                    text: root.service-running ? "ON" : "OFF";
-                    ok: root.service-running;
-                }
-
-                if root.low-power: StatusPill {
-                    y: 9px;
-                    text: "LOW PWR";
-                    warn: true;
-                }
-            }
-
-            HorizontalLayout {
-                spacing: 4px;
-                TabButton { label: "Status"; active: root.active-tab == 0; clicked => { root.user-activity(); root.switch-tab(0); } }
-                TabButton { label: "Files";  active: root.active-tab == 1; clicked => { root.user-activity(); root.switch-tab(1); } }
-                TabButton { label: "Wi-Fi";  active: root.active-tab == 2; clicked => { root.user-activity(); root.switch-tab(2); } }
-                TabButton { label: "Sys";    active: root.active-tab == 3; clicked => { root.user-activity(); root.switch-tab(3); } }
-            }
+    // Global background tap activity tracker
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down) { root.user-activity(); }
         }
+    }
 
-        // ===== TAB 0: STATUS =====
-        if !root.show-keyboard && !root.show-qr && !root.show-logs && root.active-tab == 0: VerticalLayout {
-            spacing: 5px;
+    VerticalLayout {
+        width: 480px;
+        height: 320px;
 
-            // Tappable URL card -> opens QR Code overlay
-            Rectangle {
-                height: 54px;
-                background: url-ta.pressed ? Theme.surface-press : Theme.surface;
-                border-width: 1px;
-                border-color: url-ta.pressed ? Theme.accent : Theme.border;
-                border-radius: 7px;
+        // ── Top Status Bar (26px) ──
+        Rectangle {
+            height: 26px;
+            background: Theme.bar;
+            border-width: 0px;
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 7px;
+                alignment: space-between;
 
                 HorizontalLayout {
-                    padding-left: 10px;
-                    padding-right: 10px;
-                    alignment: space-between;
-
-                    VerticalLayout {
-                        alignment: center;
-                        spacing: 2px;
+                    spacing: 6px;
+                    alignment: start;
+                    Rectangle {
+                        width: 7px;
+                        height: 7px;
+                        y: 9.5px;
+                        border-radius: 3.5px;
+                        background: root.service-running ? Theme.green : Theme.red;
+                    }
+                    Text {
+                        text: "pi-dav";
+                        color: Theme.text;
+                        font-size: 11px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    if root.low-power : Rectangle {
+                        height: 16px;
+                        y: 5px;
+                        width: 58px;
+                        border-radius: 8px;
+                        background: Theme.orange-bg;
                         Text {
-                            text: "WEBDAV URL · TAP FOR QR";
-                            color: Theme.muted;
-                            font-size: 9px;
+                            text: "LOW PWR";
+                            color: Theme.orange;
+                            font-size: 8.5px;
                             font-weight: 700;
-                        }
-                        Text {
-                            text: root.dav-url;
-                            color: root.net-online ? Theme.text : Theme.muted;
-                            font-size: root.net-online ? 17px : 14px;
-                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
                         }
                     }
-
-                    Rectangle {
-                        y: 14px;
-                        height: 26px;
-                        border-radius: 5px;
-                        border-width: 1px;
-                        background: root.net-online ? Theme.surface-2 : Theme.err-bg;
-                        border-color: root.net-online ? Theme.border : Theme.err-border;
-                        HorizontalLayout {
-                            padding-left: 8px;
-                            padding-right: 8px;
-                            Text {
-                                text: root.iface-badge;
-                                color: root.net-online ? Theme.text : Theme.err;
-                                font-size: 10px;
-                                font-weight: 700;
-                                vertical-alignment: center;
-                            }
+                    if root.active-share-count > 0 : Rectangle {
+                        height: 16px;
+                        y: 5px;
+                        width: 60px;
+                        border-radius: 8px;
+                        background: Theme.blue-bg;
+                        Text {
+                            text: root.active-share-count + " shared";
+                            color: Theme.blue;
+                            font-size: 8.5px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
                         }
+                        TouchArea { clicked => { root.open-active-shares(); } }
                     }
                 }
 
-                url-ta := TouchArea {
-                    clicked => {
-                        root.user-activity();
-                        root.open-qr();
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: end;
+                    Icon {
+                        kind: "wifi";
+                        width: 12px;
+                        height: 12px;
+                        y: 7px;
+                        tint: root.net-online ? Theme.text : Theme.text-3;
+                    }
+                    Text {
+                        text: root.clock-text;
+                        color: Theme.text;
+                        font-size: 11px;
+                        font-weight: 600;
+                        vertical-alignment: center;
                     }
                 }
             }
+        }
+        Rectangle { height: 1px; background: Theme.border; }
 
-            // Two-column vitals (HDD + Network/Pi)
-            HorizontalLayout {
-                height: 152px;
-                spacing: 5px;
+        // ── Main Content Area (245px) ──
+        Rectangle {
+            vertical-stretch: 1;
+            background: Theme.bg;
 
-                // HDD Card
-                Rectangle {
-                    horizontal-stretch: 1;
-                    background: Theme.surface;
+            // TAB 0: STATUS
+            if root.active-tab == 0 : VerticalLayout {
+                padding: 10px;
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 8px;
+
+                // Storage health warning banner (if dmesg flags USB/I/O error)
+                if root.storage-warn != "" : Rectangle {
+                    height: 24px;
+                    border-radius: 8px;
+                    background: Theme.orange-bg;
                     border-width: 1px;
-                    border-color: root.hdd-ok ? Theme.border : Theme.err-border;
-                    border-radius: 7px;
-
-                    VerticalLayout {
-                        padding: 9px;
-                        spacing: 4px;
-
-                        HorizontalLayout {
-                            alignment: space-between;
-                            Text { text: "HDD"; color: Theme.muted; font-size: 10px; font-weight: 700; }
-                            StatusPill { text: root.hdd-badge; ok: root.hdd-ok; }
-                        }
-
-                        Text {
-                            text: root.hdd-main;
-                            color: root.hdd-ok ? Theme.text : Theme.err;
-                            font-size: root.hdd-ok ? 17px : 14px;
-                            font-weight: 700;
-                        }
-                        Text { text: root.hdd-sub; color: Theme.muted; font-size: 11px; }
-
-                        Rectangle {
-                            height: 6px;
-                            border-radius: 3px;
-                            background: Theme.bg;
-                            border-width: 1px;
-                            border-color: Theme.border;
-                            Rectangle {
-                                x: 0px;
-                                y: 0px;
-                                width: parent.width * root.hdd-ratio;
-                                height: parent.height;
-                                border-radius: 2px;
-                                background: root.hdd-ok ? Theme.accent : Theme.err;
-                            }
-                        }
-
-                        Rectangle { height: 1px; background: Theme.border; }
-
-                        HorizontalLayout {
-                            spacing: 6px;
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                Text { text: "READ"; color: Theme.muted; font-size: 9px; font-weight: 700; }
-                                Text { text: root.hdd-read; color: #5ea1ff; font-size: 12px; font-weight: 700; }
-                            }
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                Text { text: "WRITE"; color: Theme.muted; font-size: 9px; font-weight: 700; }
-                                Text { text: root.hdd-write; color: Theme.ok; font-size: 12px; font-weight: 700; }
-                            }
-                        }
+                    border-color: Theme.orange;
+                    Text {
+                        text: root.storage-warn;
+                        color: Theme.orange;
+                        font-size: 10px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
                     }
                 }
 
-                // Network & Pi Card
+                // WebDAV Endpoint Card
                 Rectangle {
-                    horizontal-stretch: 1;
+                    height: 54px;
+                    border-radius: 13px;
+                    background: ep-ta.pressed ? Theme.surface-2 : Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 10px;
+                        alignment: space-between;
+
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            HorizontalLayout {
+                                spacing: 5px;
+                                alignment: start;
+                                Rectangle {
+                                    width: 6px;
+                                    height: 6px;
+                                    y: 3px;
+                                    border-radius: 3px;
+                                    background: root.service-running ? Theme.green : Theme.red;
+                                }
+                                Text {
+                                    text: root.service-running ? (root.tailscale-ip != "" ? "WEBDAV · TAILSCALE READY" : "WEBDAV SERVER · ONLINE") : "WEBDAV · STOPPED";
+                                    color: Theme.text-2;
+                                    font-size: 9.5px;
+                                    font-weight: 600;
+                                }
+                            }
+                            Text {
+                                text: root.dav-url;
+                                color: Theme.text;
+                                font-size: 13.5px;
+                                font-weight: 700;
+                            }
+                        }
+
+                        Rectangle {
+                            width: 34px;
+                            height: 34px;
+                            y: 10px;
+                            border-radius: 9px;
+                            background: Theme.surface-2;
+                            Icon {
+                                kind: "qr";
+                                width: 18px;
+                                height: 18px;
+                                x: 8px;
+                                y: 8px;
+                                tint: Theme.blue;
+                            }
+                        }
+                    }
+
+                    ep-ta := TouchArea {
+                        clicked => { root.open-qr(); }
+                    }
+                }
+
+                // Root HDD Storage Card
+                Rectangle {
+                    height: 66px;
+                    border-radius: 13px;
                     background: Theme.surface;
                     border-width: 1px;
                     border-color: Theme.border;
-                    border-radius: 7px;
 
                     VerticalLayout {
-                        padding: 9px;
+                        padding: 10px;
+                        padding-left: 12px;
+                        padding-right: 12px;
                         spacing: 6px;
 
                         HorizontalLayout {
                             alignment: space-between;
-                            Text { text: "NETWORK & PI"; color: Theme.muted; font-size: 10px; font-weight: 700; }
-                            Text { text: "512M"; color: Theme.ok; font-size: 10px; font-weight: 700; }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Icon {
+                                    kind: "hdd";
+                                    width: 14px;
+                                    height: 14px;
+                                    y: 1px;
+                                    tint: Theme.blue;
+                                }
+                                Text {
+                                    text: "Root HDD · sda2";
+                                    color: Theme.text;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                }
+                                Rectangle {
+                                    height: 15px;
+                                    width: 34px;
+                                    y: 1px;
+                                    border-radius: 4px;
+                                    background: Theme.surface-2;
+                                    Text {
+                                        text: root.hdd-badge;
+                                        color: Theme.text-2;
+                                        font-size: 8.5px;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                            Text {
+                                text: root.hdd-main;
+                                color: root.hdd-ok ? Theme.green : Theme.red;
+                                font-size: 12px;
+                                font-weight: 700;
+                            }
                         }
 
-                        HorizontalLayout { alignment: space-between; Text { text: "Net ↓/↑"; color: Theme.muted; font-size: 11px; } Text { text: root.net-speed; color: Theme.text; font-size: 11px; font-weight: 600; } }
-                        HorizontalLayout { alignment: space-between; Text { text: "CPU Temp"; color: Theme.muted; font-size: 11px; } Text { text: root.cpu-temp; color: Theme.text; font-size: 11px; font-weight: 600; } }
-                        HorizontalLayout { alignment: space-between; Text { text: "CPU Load"; color: Theme.muted; font-size: 11px; } Text { text: root.cpu-load; color: Theme.text; font-size: 11px; font-weight: 600; } }
-                        HorizontalLayout { alignment: space-between; Text { text: "RAM"; color: Theme.muted; font-size: 11px; } Text { text: root.ram-used; color: Theme.text; font-size: 11px; font-weight: 600; } }
-                        HorizontalLayout { alignment: space-between; Text { text: "Uptime"; color: Theme.muted; font-size: 11px; } Text { text: root.uptime-text; color: Theme.text; font-size: 11px; font-weight: 600; } }
+                        Rectangle {
+                            height: 7px;
+                            border-radius: 3.5px;
+                            background: Theme.surface-2;
+                            Rectangle {
+                                x: 0px;
+                                y: 0px;
+                                height: 7px;
+                                border-radius: 3.5px;
+                                width: Math.max(12px, parent.width * Math.clamp(root.hdd-ratio, 0.0, 1.0));
+                                background: root.hdd-ok ? Theme.blue : Theme.red;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text { text: root.hdd-sub; color: Theme.text-2; font-size: 10px; }
+                            Text { text: root.hdd-read + " · " + root.hdd-write + " MB/s"; color: Theme.text-2; font-size: 10px; }
+                        }
                     }
                 }
-            }
 
-            // Bottom Action Bar
-            HorizontalLayout {
-                spacing: 5px;
-                TapButton {
-                    horizontal-stretch: 1;
-                    primary: true;
-                    label: root.service-running ? "Stop" : "Start";
-                    clicked => { root.user-activity(); root.toggle-service(); }
-                }
-                TapButton {
-                    horizontal-stretch: 1;
-                    label: "Restart";
-                    clicked => { root.user-activity(); root.restart-service(); }
-                }
-                TapButton {
-                    horizontal-stretch: 1;
-                    label: "Refresh";
-                    clicked => { root.user-activity(); root.refresh-now(); }
-                }
-            }
-        }
-
-        // ===== TAB 1: FILES (paged resistive-touch explorer) =====
-        if !root.show-keyboard && !root.show-qr && !root.show-logs && root.active-tab == 1: VerticalLayout {
-            spacing: 5px;
-
-            Rectangle {
-                height: 30px;
-                background: Theme.surface;
-                border-width: 1px;
-                border-color: Theme.border;
-                border-radius: 6px;
+                // 4-Column Telemetry Grid
                 HorizontalLayout {
-                    padding-left: 9px;
-                    padding-right: 9px;
-                    alignment: space-between;
-                    Text { text: root.file-path; color: Theme.text; font-size: 11px; vertical-alignment: center; overflow: elide; }
-                    Text { text: root.file-page-info; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+                    spacing: 7px;
+                    vertical-stretch: 1;
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 12px;
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        VerticalLayout {
+                            padding: 9px;
+                            alignment: space-between;
+                            Text { text: "CPU"; color: Theme.text-2; font-size: 9.5px; font-weight: 600; }
+                            Text { text: root.cpu-temp; color: Theme.text; font-size: 14.5px; font-weight: 700; }
+                            Text { text: root.cpu-load; color: Theme.text-3; font-size: 9.5px; }
+                        }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 12px;
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        VerticalLayout {
+                            padding: 9px;
+                            alignment: space-between;
+                            Text { text: "Memory"; color: Theme.text-2; font-size: 9.5px; font-weight: 600; }
+                            Text { text: root.ram-used; color: Theme.text; font-size: 14.5px; font-weight: 700; }
+                            Text { text: "of 512 MB"; color: Theme.text-3; font-size: 9.5px; }
+                        }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 12px;
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        VerticalLayout {
+                            padding: 9px;
+                            alignment: space-between;
+                            Text { text: "Network"; color: Theme.text-2; font-size: 9.5px; font-weight: 600; }
+                            Text { text: root.net-speed; color: Theme.text; font-size: 12px; font-weight: 700; }
+                            Text { text: "MB/s · " + root.iface-badge; color: Theme.text-3; font-size: 9px; overflow: elide; }
+                        }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 12px;
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        VerticalLayout {
+                            padding: 9px;
+                            alignment: space-between;
+                            Text { text: "Uptime"; color: Theme.text-2; font-size: 9.5px; font-weight: 600; }
+                            Text { text: root.uptime-text; color: Theme.text; font-size: 13.5px; font-weight: 700; }
+                            Text { text: root.service-running ? "Active" : "Stopped"; color: Theme.text-3; font-size: 9.5px; }
+                        }
+                    }
                 }
             }
 
-            VerticalLayout {
-                height: 176px;
-                spacing: 4px;
-                for row[idx] in root.file-rows: Rectangle {
-                    height: 40px;
-                    background: fta.pressed ? Theme.surface-press : Theme.surface;
-                    border-width: 1px;
-                    border-color: fta.pressed ? Theme.accent : Theme.border;
-                    border-radius: 6px;
-                    HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        alignment: space-between;
-                        Text {
-                            text: (row.is-dir ? "[D] " : "") + row.name;
-                            color: row.is-dir ? Theme.accent : Theme.text;
-                            font-size: 13px;
-                            font-weight: row.is-dir ? 600 : 400;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-                        Text {
-                            text: row.size;
-                            color: Theme.muted;
-                            font-size: 11px;
-                            vertical-alignment: center;
-                        }
-                    }
-                    fta := TouchArea {
-                        clicked => { root.user-activity(); root.file-tap(idx); }
-                    }
-                }
-            }
+            // TAB 1: FILES
+            if root.active-tab == 1 : VerticalLayout {
+                padding: 8px;
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 6px;
 
-            HorizontalLayout {
-                spacing: 5px;
-                TapButton { horizontal-stretch: 1; label: "↑ Up"; clicked => { root.user-activity(); root.file-up(); } }
-                TapButton { horizontal-stretch: 1; label: "‹ Prev"; clicked => { root.user-activity(); root.file-prev(); } }
-                TapButton { horizontal-stretch: 1; label: "Next ›"; clicked => { root.user-activity(); root.file-next(); } }
-            }
-        }
-
-        // ===== TAB 2: WI-FI PICKER =====
-        if !root.show-keyboard && !root.show-qr && !root.show-logs && root.active-tab == 2: VerticalLayout {
-            spacing: 5px;
-
-            Rectangle {
-                height: 32px;
-                background: Theme.surface;
-                border-width: 1px;
-                border-color: Theme.border;
-                border-radius: 6px;
                 HorizontalLayout {
-                    padding-left: 10px;
-                    padding-right: 10px;
+                    height: 28px;
+                    spacing: 4px;
+                    PillBtn { width: 46px; label: "↑ Up"; clicked => { root.file-up(); } }
+                    Text {
+                        text: root.file-path;
+                        color: Theme.text-2;
+                        font-size: 10.5px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                    PillBtn { width: 48px; label: root.sort-label; clicked => { root.file-cycle-sort(); } }
+                    PillBtn { width: 44px; label: "Drop"; fg: Theme.green; clicked => { root.drop-cur-folder(); } }
+                    PillBtn { width: 46px; label: "Share"; clicked => { root.share-cur-folder(); } }
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 13px;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    clip: true;
+
+                    VerticalLayout {
+                        for row[idx] in root.file-rows : Rectangle {
+                            height: 41px;
+                            background: transparent;
+
+                            HorizontalLayout {
+                                padding-left: 9px;
+                                padding-right: 5px;
+                                spacing: 8px;
+
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    background: fta.pressed ? Theme.surface-2 : transparent;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        FileIconBadge { kind: row.kind; y: 7.5px; }
+                                        Text {
+                                            text: row.name;
+                                            color: Theme.text;
+                                            font-size: 11.5px;
+                                            font-weight: 500;
+                                            vertical-alignment: center;
+                                            horizontal-stretch: 1;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: row.size;
+                                            color: Theme.text-2;
+                                            font-size: 10px;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    fta := TouchArea { clicked => { root.file-tap(idx); } }
+                                }
+
+                                Rectangle {
+                                    width: 32px;
+                                    height: 32px;
+                                    y: 4.5px;
+                                    border-radius: 8px;
+                                    background: sta.pressed ? Theme.surface-2 : transparent;
+                                    Icon {
+                                        kind: "share";
+                                        width: 14px;
+                                        height: 14px;
+                                        x: 9px;
+                                        y: 9px;
+                                        tint: Theme.blue;
+                                    }
+                                    sta := TouchArea { clicked => { root.file-share(idx); } }
+                                }
+                            }
+                            if idx < 3 : Rectangle { y: 40px; height: 1px; width: 100%; background: Theme.border; }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    height: 26px;
                     alignment: space-between;
-                    Text { text: "Connected: " + root.wifi-current-ssid; color: Theme.text; font-size: 12px; font-weight: 600; vertical-alignment: center; }
-                    Text { text: root.wifi-current-sig; color: Theme.ok; font-size: 11px; font-weight: 700; vertical-alignment: center; }
+                    PillBtn { width: 64px; height: 26px; label: "‹ Prev"; clicked => { root.file-prev(); } }
+                    Text { text: root.file-page-info; color: Theme.text-2; font-size: 10px; vertical-alignment: center; }
+                    PillBtn { width: 64px; height: 26px; label: "Next ›"; clicked => { root.file-next(); } }
                 }
             }
 
-            VerticalLayout {
-                height: 174px;
-                spacing: 4px;
-                for net in root.wifi-rows: Rectangle {
-                    height: 40px;
-                    background: wta.pressed ? Theme.surface-press : Theme.surface;
-                    border-width: 1px;
-                    border-color: wta.pressed ? Theme.accent : Theme.border;
-                    border-radius: 6px;
+            // TAB 2: WI-FI
+            if root.active-tab == 2 : VerticalLayout {
+                padding: 10px;
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 8px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text { text: "Wi-Fi"; color: Theme.text; font-size: 14px; font-weight: 700; vertical-alignment: center; }
                     HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        alignment: space-between;
-                        Text { text: net.ssid; color: Theme.text; font-size: 13px; font-weight: 600; vertical-alignment: center; }
-                        Text { text: net.meta; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
-                    }
-                    wta := TouchArea {
-                        clicked => { root.user-activity(); root.wifi-select(net.ssid); }
+                        spacing: 7px;
+                        Text { text: "No Sleep"; color: Theme.text-2; font-size: 11px; vertical-alignment: center; }
+                        IosSwitch { checked: root.wifi-powersave-off; toggled => { root.wifi-powersave-toggle(); } }
+                        PillBtn { width: 52px; height: 24px; label: "Scan"; clicked => { root.wifi-scan(); } }
                     }
                 }
-            }
 
-            HorizontalLayout {
-                spacing: 5px;
-                TapButton { horizontal-stretch: 1; primary: true; label: "Scan"; clicked => { root.user-activity(); root.wifi-scan(); } }
-                TapButton { horizontal-stretch: 1; label: "No Sleep"; clicked => { root.user-activity(); root.wifi-powersave-off(); } }
-                TapButton { horizontal-stretch: 1; label: "Back"; clicked => { root.user-activity(); root.switch-tab(0); } }
-            }
-        }
-
-        // ===== TAB 3: SYSTEM, SAFE EJECT, LOGS, REBOOT, SHUTDOWN =====
-        if !root.show-keyboard && !root.show-qr && !root.show-logs && root.active-tab == 3: VerticalLayout {
-            spacing: 5px;
-
-            Rectangle {
-                height: 152px;
-                background: Theme.surface;
-                border-width: 1px;
-                border-color: Theme.border;
-                border-radius: 7px;
-
-                VerticalLayout {
-                    padding: 10px;
-                    spacing: 6px;
-                    HorizontalLayout { alignment: space-between; Text { text: "Service"; color: Theme.muted; font-size: 12px; } Text { text: root.det-service; color: Theme.text; font-size: 11px; } }
-                    HorizontalLayout { alignment: space-between; Text { text: "DAV Root"; color: Theme.muted; font-size: 12px; } Text { text: root.det-root; color: Theme.text; font-size: 11px; } }
-                    HorizontalLayout { alignment: space-between; Text { text: "External HDD"; color: Theme.muted; font-size: 12px; } Text { text: root.det-hdd; color: root.hdd-ok ? Theme.ok : Theme.err; font-size: 11px; } }
-                    HorizontalLayout { alignment: space-between; Text { text: "Display / Touch"; color: Theme.muted; font-size: 12px; } Text { text: "ili9486 fb1 · ads7846"; color: Theme.text; font-size: 11px; } }
-                    HorizontalLayout { alignment: space-between; Text { text: "Gateway"; color: Theme.muted; font-size: 12px; } Text { text: root.det-gw; color: Theme.text; font-size: 11px; } }
-                    HorizontalLayout { alignment: space-between; Text { text: "Wi-Fi Power Save"; color: Theme.muted; font-size: 12px; } Text { text: root.det-powersave; color: Theme.text; font-size: 11px; } }
-                }
-            }
-
-            // Row 1: Logs, Rescan HDD, Safe Eject
-            HorizontalLayout {
-                spacing: 5px;
-                TapButton { horizontal-stretch: 1; label: "Logs"; clicked => { root.user-activity(); root.open-logs(); } }
-                TapButton { horizontal-stretch: 1; label: "Rescan HDD"; clicked => { root.user-activity(); root.rescan-hdd(); } }
-                TapButton {
-                    horizontal-stretch: 1;
-                    danger: true;
-                    armed: root.eject-armed;
-                    label: root.eject-armed ? "Confirm Eject?" : "Eject HDD";
-                    clicked => { root.user-activity(); root.eject-hdd(); }
-                }
-            }
-
-            // Row 2: Reboot, Shutdown (2-tap confirm), Back
-            HorizontalLayout {
-                spacing: 5px;
-                TapButton {
-                    horizontal-stretch: 1;
-                    danger: true;
-                    armed: root.reboot-armed;
-                    label: root.reboot-armed ? "Confirm?" : "Reboot";
-                    clicked => { root.user-activity(); root.tap-reboot(); }
-                }
-                TapButton {
-                    horizontal-stretch: 1;
-                    danger: true;
-                    armed: root.shutdown-armed;
-                    label: root.shutdown-armed ? "Confirm?" : "Shutdown";
-                    clicked => { root.user-activity(); root.tap-shutdown(); }
-                }
-                TapButton { horizontal-stretch: 1; label: "Back"; clicked => { root.user-activity(); root.switch-tab(0); } }
-            }
-        }
-
-        // ===== OVERLAY: ON-SCREEN MINI KEYBOARD (Wi-Fi Password) =====
-        if root.show-keyboard: VerticalLayout {
-            spacing: 4px;
-
-            HorizontalLayout {
-                height: 18px;
-                alignment: space-between;
-                Text { text: "Wi-Fi: " + root.kb-ssid; color: Theme.text; font-size: 11px; font-weight: 700; }
-                Text { text: root.kb-symbols ? "123" : (root.kb-shift ? "SHIFT" : "abc"); color: Theme.muted; font-size: 10px; }
-            }
-
-            HorizontalLayout {
-                height: 36px;
-                spacing: 5px;
                 Rectangle {
-                    horizontal-stretch: 1;
-                    background: #101114;
+                    vertical-stretch: 1;
+                    border-radius: 13px;
+                    background: Theme.surface;
                     border-width: 1px;
-                    border-color: Theme.accent;
-                    border-radius: 6px;
-                    Text {
-                        x: 10px;
-                        text: root.kb-masked ? "●●●●●●●●" : root.kb-value;
-                        color: Theme.text;
-                        font-size: 13px;
-                        vertical-alignment: center;
-                        visible: root.kb-value != "";
-                    }
-                    Text {
-                        x: 10px;
-                        text: "Enter password...";
-                        color: Theme.muted;
-                        font-size: 12px;
-                        vertical-alignment: center;
-                        visible: root.kb-value == "";
-                    }
-                }
-                KeyBtn {
-                    width: 58px;
-                    fn-key: true;
-                    label: root.kb-masked ? "Show" : "Hide";
-                    clicked => { root.user-activity(); root.kb-masked = !root.kb-masked; }
-                }
-            }
+                    border-color: Theme.border;
+                    clip: true;
 
-            // Row 1
-            HorizontalLayout {
-                vertical-stretch: 1;
-                spacing: 3px;
-                for ch in (root.kb-symbols ? ["1","2","3","4","5","6","7","8","9","0"] : ["q","w","e","r","t","y","u","i","o","p"]): KeyBtn {
-                    horizontal-stretch: 1;
-                    label: (!root.kb-symbols && root.kb-shift) ? ch.to-uppercase() : ch;
-                    clicked => {
-                        root.user-activity();
-                        root.kb-value += (!root.kb-symbols && root.kb-shift) ? ch.to-uppercase() : ch;
-                        if root.kb-shift { root.kb-shift = false; }
-                    }
-                }
-            }
-
-            // Row 2
-            HorizontalLayout {
-                vertical-stretch: 1;
-                spacing: 3px;
-                for ch in (root.kb-symbols ? ["-","/",":",";","(",")","$","&","@","\""] : ["a","s","d","f","g","h","j","k","l"]): KeyBtn {
-                    horizontal-stretch: 1;
-                    label: (!root.kb-symbols && root.kb-shift) ? ch.to-uppercase() : ch;
-                    clicked => {
-                        root.user-activity();
-                        root.kb-value += (!root.kb-symbols && root.kb-shift) ? ch.to-uppercase() : ch;
-                        if root.kb-shift { root.kb-shift = false; }
+                    VerticalLayout {
+                        for net[idx] in root.wifi-rows : Rectangle {
+                            height: 48px;
+                            background: wta.pressed ? Theme.surface-2 : transparent;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                spacing: 10px;
+                                alignment: space-between;
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    Icon {
+                                        kind: "wifi";
+                                        width: 16px;
+                                        height: 16px;
+                                        y: 16px;
+                                        tint: net.connected ? Theme.blue : Theme.text-2;
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Text { text: net.ssid; color: Theme.text; font-size: 12.5px; font-weight: 500; }
+                                        Text { text: net.meta; color: Theme.text-2; font-size: 10px; }
+                                    }
+                                }
+                                Text {
+                                    text: net.connected ? "✓" : "›";
+                                    color: net.connected ? Theme.blue : Theme.text-3;
+                                    font-size: 14px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            if idx < 2 : Rectangle { y: 47px; height: 1px; width: 100%; background: Theme.border; }
+                            wta := TouchArea { clicked => { root.wifi-select(net.ssid); } }
+                        }
                     }
                 }
-            }
 
-            // Row 3
-            HorizontalLayout {
-                vertical-stretch: 1;
-                spacing: 3px;
-                KeyBtn {
-                    horizontal-stretch: 1.4;
-                    fn-key: true;
-                    active-fn: root.kb-shift;
-                    label: "⇧";
-                    clicked => { root.user-activity(); root.kb-shift = !root.kb-shift; }
-                }
-                for ch in (root.kb-symbols ? ["!","?",".","_",",","#","%","*"] : ["z","x","c","v","b","n","m"]): KeyBtn {
-                    horizontal-stretch: 1;
-                    label: (!root.kb-symbols && root.kb-shift) ? ch.to-uppercase() : ch;
-                    clicked => {
-                        root.user-activity();
-                        root.kb-value += (!root.kb-symbols && root.kb-shift) ? ch.to-uppercase() : ch;
-                        if root.kb-shift { root.kb-shift = false; }
-                    }
-                }
-                KeyBtn {
-                    horizontal-stretch: 1.4;
-                    fn-key: true;
-                    label: "⌫";
-                    clicked => {
-                        root.user-activity();
-                        // Backspace handled cleanly in Rust callback if desired
-                        root.kb-connect("__BS__", root.kb-value);
-                    }
-                }
-            }
-
-            // Row 4 (actions)
-            HorizontalLayout {
-                vertical-stretch: 1;
-                spacing: 3px;
-                KeyBtn {
-                    horizontal-stretch: 1.4;
-                    cancel-key: true;
-                    label: "Cancel";
-                    clicked => { root.user-activity(); root.show-keyboard = false; }
-                }
-                KeyBtn {
-                    horizontal-stretch: 1.3;
-                    fn-key: true;
-                    label: root.kb-symbols ? "ABC" : "123";
-                    clicked => { root.user-activity(); root.kb-symbols = !root.kb-symbols; }
-                }
-                KeyBtn {
-                    horizontal-stretch: 3.5;
-                    fn-key: true;
-                    label: "Space";
-                    clicked => { root.user-activity(); root.kb-value += " "; }
-                }
-                KeyBtn {
-                    horizontal-stretch: 1.8;
-                    ok-key: true;
-                    label: "Connect";
-                    clicked => {
-                        root.user-activity();
-                        root.kb-connect(root.kb-ssid, root.kb-value);
-                    }
-                }
-            }
-        }
-
-        // ===== OVERLAY: QR CODE FOR LIVE WEBDAV URL =====
-        if root.show-qr: VerticalLayout {
-            spacing: 8px;
-            alignment: center;
-
-            HorizontalLayout {
-                alignment: center;
-                Rectangle {
-                    width: 210px;
-                    height: 210px;
-                    background: #ffffff;
-                    border-radius: 10px;
-                    Image {
-                        x: 11px;
-                        y: 11px;
-                        width: 188px;
-                        height: 188px;
-                        image-rendering: pixelated;
-                        source: root.qr-image;
-                    }
-                }
-            }
-
-            Text {
-                text: root.dav-url;
-                color: Theme.text;
-                font-size: 14px;
-                font-weight: 700;
-                horizontal-alignment: center;
-            }
-
-            HorizontalLayout {
-                alignment: center;
-                TapButton {
-                    width: 180px;
-                    primary: true;
-                    label: "Close";
-                    clicked => { root.user-activity(); root.show-qr = false; }
-                }
-            }
-        }
-
-        // ===== OVERLAY: PI-DAV LOG TAIL (LAST 6 LINES) =====
-        if root.show-logs: VerticalLayout {
-            spacing: 6px;
-
-            Text {
-                text: "pi-dav recent logs";
-                color: Theme.text;
-                font-size: 13px;
-                font-weight: 700;
-            }
-
-            Rectangle {
-                vertical-stretch: 1;
-                background: #0e0f12;
-                border-width: 1px;
-                border-color: Theme.border;
-                border-radius: 7px;
                 Text {
-                    x: 8px;
-                    y: 8px;
-                    width: parent.width - 16px;
-                    height: parent.height - 16px;
+                    text: "Current: " + root.wifi-current-ssid + " (" + root.wifi-current-sig + ") · Tap network to join";
+                    color: Theme.text-3;
+                    font-size: 9.5px;
+                }
+            }
+
+            // TAB 3: SETTINGS
+            if root.active-tab == 4 : VerticalLayout {
+                padding: 10px;
+                padding-left: 12px;
+                padding-right: 12px;
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 13px;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    clip: true;
+
+                    VerticalLayout {
+                        // Appearance
+                        Rectangle {
+                            height: 44px;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 10px;
+                                alignment: space-between;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Text { text: "Appearance"; color: Theme.text; font-size: 11.5px; font-weight: 600; }
+                                    Text { text: "Apple Dark / Light theme"; color: Theme.text-2; font-size: 9.5px; }
+                                }
+                                Rectangle {
+                                    height: 28px;
+                                    y: 8px;
+                                    border-radius: 8px;
+                                    background: Theme.surface-2;
+                                    HorizontalLayout {
+                                        padding: 2px;
+                                        spacing: 2px;
+                                        SegBtn { width: 46px; label: "Dark"; active: !root.light-mode; clicked => { root.set-light-mode(false); } }
+                                        SegBtn { width: 46px; label: "Light"; active: root.light-mode; clicked => { root.set-light-mode(true); } }
+                                    }
+                                }
+                            }
+                            Rectangle { y: 43px; height: 1px; width: 100%; background: Theme.border; }
+                        }
+
+                        // Hidden Files
+                        Rectangle {
+                            height: 44px;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                alignment: space-between;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Text { text: "Hidden Files"; color: Theme.text; font-size: 11.5px; font-weight: 600; }
+                                    Text { text: "Show dotfiles (.env, .ssh)"; color: Theme.text-2; font-size: 9.5px; }
+                                }
+                                IosSwitch { checked: root.show-hidden; y: 11px; toggled => { root.toggle-hidden(); } }
+                            }
+                            Rectangle { y: 43px; height: 1px; width: 100%; background: Theme.border; }
+                        }
+
+                        // Display Sleep
+                        Rectangle {
+                            height: 44px;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 10px;
+                                alignment: space-between;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Text { text: "Display Sleep"; color: Theme.text; font-size: 11.5px; font-weight: 600; }
+                                    Text { text: "Idle auto-blank timeout"; color: Theme.text-2; font-size: 9.5px; }
+                                }
+                                Rectangle {
+                                    height: 28px;
+                                    y: 8px;
+                                    border-radius: 8px;
+                                    background: Theme.surface-2;
+                                    HorizontalLayout {
+                                        padding: 2px;
+                                        spacing: 2px;
+                                        SegBtn { width: 32px; label: "1m"; active: root.sleep-secs == 60; clicked => { root.set-sleep-secs(60); } }
+                                        SegBtn { width: 32px; label: "3m"; active: root.sleep-secs == 180; clicked => { root.set-sleep-secs(180); } }
+                                        SegBtn { width: 32px; label: "5m"; active: root.sleep-secs == 300; clicked => { root.set-sleep-secs(300); } }
+                                        SegBtn { width: 34px; label: "Off"; active: root.sleep-secs == 0; clicked => { root.set-sleep-secs(0); } }
+                                    }
+                                }
+                            }
+                            Rectangle { y: 43px; height: 1px; width: 100%; background: Theme.border; }
+                        }
+
+                        // Quick Share default expiry
+                        Rectangle {
+                            height: 44px;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 10px;
+                                alignment: space-between;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Text { text: "Quick Share"; color: Theme.text; font-size: 11.5px; font-weight: 600; }
+                                    Text { text: "Default link expiry"; color: Theme.text-2; font-size: 9.5px; }
+                                }
+                                Rectangle {
+                                    height: 28px;
+                                    y: 8px;
+                                    border-radius: 8px;
+                                    background: Theme.surface-2;
+                                    HorizontalLayout {
+                                        padding: 2px;
+                                        spacing: 2px;
+                                        SegBtn { width: 32px; label: "5m"; active: !root.default-one-shot && root.default-exp-secs == 300; clicked => { root.set-default-exp(300, false); } }
+                                        SegBtn { width: 36px; label: "15m"; active: !root.default-one-shot && root.default-exp-secs == 900; clicked => { root.set-default-exp(900, false); } }
+                                        SegBtn { width: 32px; label: "1h"; active: !root.default-one-shot && root.default-exp-secs == 3600; clicked => { root.set-default-exp(3600, false); } }
+                                        SegBtn { width: 30px; label: "1×"; active: root.default-one-shot; clicked => { root.set-default-exp(900, true); } }
+                                    }
+                                }
+                            }
+                            Rectangle { y: 43px; height: 1px; width: 100%; background: Theme.border; }
+                        }
+
+                        // Brightness
+                        Rectangle {
+                            height: 44px;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 10px;
+                                alignment: space-between;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Text { text: "Brightness"; color: Theme.text; font-size: 11.5px; font-weight: 600; }
+                                    Text { text: "Software dimming level"; color: Theme.text-2; font-size: 9.5px; }
+                                }
+                                Rectangle {
+                                    height: 28px;
+                                    y: 8px;
+                                    border-radius: 8px;
+                                    background: Theme.surface-2;
+                                    HorizontalLayout {
+                                        padding: 2px;
+                                        spacing: 2px;
+                                        SegBtn { width: 40px; label: "Low"; active: root.brightness-pct <= 65; clicked => { root.set-brightness(65); } }
+                                        SegBtn { width: 40px; label: "Med"; active: root.brightness-pct > 65 && root.brightness-pct < 100; clicked => { root.set-brightness(85); } }
+                                        SegBtn { width: 42px; label: "High"; active: root.brightness-pct >= 100; clicked => { root.set-brightness(100); } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // TAB 4: SYS
+            if root.active-tab == 3 : VerticalLayout {
+                padding: 10px;
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 8px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle {
+                        horizontal-stretch: 1; height: 50px; border-radius: 13px; background: lta.pressed ? Theme.surface-2 : Theme.surface; border-width: 1px; border-color: Theme.border;
+                        HorizontalLayout {
+                            padding-left: 10px; spacing: 9px;
+                            Rectangle { width: 28px; height: 28px; y: 11px; border-radius: 8px; background: Theme.blue-bg; Icon { kind: "terminal"; width: 15px; height: 15px; x: 6.5px; y: 6.5px; tint: Theme.blue; } }
+                            VerticalLayout { alignment: center; Text { text: "Server Logs"; color: Theme.text; font-size: 12px; font-weight: 600; } Text { text: "journalctl · pi-dav"; color: Theme.text-2; font-size: 9.5px; } }
+                        }
+                        lta := TouchArea { clicked => { root.open-logs(); } }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1; height: 50px; border-radius: 13px; background: asta.pressed ? Theme.surface-2 : Theme.surface; border-width: 1px; border-color: Theme.border;
+                        HorizontalLayout {
+                            padding-left: 10px; spacing: 9px;
+                            Rectangle { width: 28px; height: 28px; y: 11px; border-radius: 8px; background: Theme.teal-bg; Icon { kind: "share"; width: 15px; height: 15px; x: 6.5px; y: 6.5px; tint: Theme.teal; } }
+                            VerticalLayout { alignment: center; Text { text: "Active Shares"; color: Theme.text; font-size: 12px; font-weight: 600; } Text { text: root.active-share-count + " live links"; color: Theme.text-2; font-size: 9.5px; } }
+                        }
+                        asta := TouchArea { clicked => { root.open-active-shares(); } }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle {
+                        horizontal-stretch: 1; height: 50px; border-radius: 13px; background: rsta.pressed ? Theme.surface-2 : Theme.surface; border-width: 1px; border-color: Theme.border;
+                        HorizontalLayout {
+                            padding-left: 10px; spacing: 9px;
+                            Rectangle { width: 28px; height: 28px; y: 11px; border-radius: 8px; background: Theme.green-bg; Icon { kind: "refresh"; width: 15px; height: 15px; x: 6.5px; y: 6.5px; tint: Theme.green; } }
+                            VerticalLayout { alignment: center; Text { text: "Rescan HDD"; color: Theme.text; font-size: 12px; font-weight: 600; } Text { text: "Refresh mount stats"; color: Theme.text-2; font-size: 9.5px; } }
+                        }
+                        rsta := TouchArea { clicked => { root.rescan-hdd(); } }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1; height: 50px; border-radius: 13px; background: root.eject-armed ? Theme.red-bg : (eta.pressed ? Theme.surface-2 : Theme.surface); border-width: 1px; border-color: root.eject-armed ? Theme.red : Theme.border;
+                        opacity: root.hdd-is-root ? 0.68 : 1.0;
+                        HorizontalLayout {
+                            padding-left: 10px; spacing: 9px;
+                            Rectangle { width: 28px; height: 28px; y: 11px; border-radius: 8px; background: Theme.orange-bg; Icon { kind: "eject"; width: 15px; height: 15px; x: 6.5px; y: 6.5px; tint: Theme.orange; } }
+                            VerticalLayout { alignment: center; Text { text: root.eject-armed ? "Tap Again" : "Eject HDD"; color: Theme.text; font-size: 12px; font-weight: 600; } Text { text: root.hdd-is-root ? "OS root · protected" : "2-tap confirm"; color: Theme.text-2; font-size: 9.5px; } }
+                        }
+                        eta := TouchArea { clicked => { root.eject-hdd(); } }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle {
+                        horizontal-stretch: 1; height: 50px; border-radius: 13px; background: slta.pressed ? Theme.surface-2 : Theme.surface; border-width: 1px; border-color: Theme.border;
+                        HorizontalLayout {
+                            padding-left: 10px; spacing: 9px;
+                            Rectangle { width: 28px; height: 28px; y: 11px; border-radius: 8px; background: Theme.indigo-bg; Icon { kind: "moon"; width: 15px; height: 15px; x: 6.5px; y: 6.5px; tint: Theme.indigo; } }
+                            VerticalLayout { alignment: center; Text { text: "Sleep Display"; color: Theme.text; font-size: 12px; font-weight: 600; } Text { text: root.sleep-secs == 0 ? "Auto off" : ("Auto " + (root.sleep-secs / 60) + "m"); color: Theme.text-2; font-size: 9.5px; } }
+                        }
+                        slta := TouchArea { clicked => { root.sleep-now(); } }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1; height: 50px; border-radius: 13px; background: root.reboot-armed ? Theme.orange-bg : (rbta.pressed ? Theme.surface-2 : Theme.surface); border-width: 1px; border-color: root.reboot-armed ? Theme.orange : Theme.border;
+                        HorizontalLayout {
+                            padding-left: 10px; spacing: 9px;
+                            Rectangle { width: 28px; height: 28px; y: 11px; border-radius: 8px; background: Theme.orange-bg; Icon { kind: "refresh"; width: 15px; height: 15px; x: 6.5px; y: 6.5px; tint: Theme.orange; } }
+                            VerticalLayout { alignment: center; Text { text: root.reboot-armed ? "Tap Again" : "Reboot Pi"; color: Theme.text; font-size: 12px; font-weight: 600; } Text { text: root.reboot-armed ? "Confirm reboot" : "2-tap confirm"; color: Theme.text-2; font-size: 9.5px; } }
+                        }
+                        rbta := TouchArea { clicked => { root.tap-reboot(); } }
+                    }
+                }
+
+                Rectangle {
+                    height: 44px;
+                    border-radius: 13px;
+                    background: root.shutdown-armed ? Theme.red-bg : (sdta.pressed ? Theme.surface-2 : Theme.surface);
+                    border-width: 1px;
+                    border-color: root.shutdown-armed ? Theme.red : Theme.border;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        alignment: space-between;
+                        HorizontalLayout {
+                            spacing: 9px;
+                            Rectangle { width: 26px; height: 26px; y: 9px; border-radius: 8px; background: Theme.red-bg; Icon { kind: "power"; width: 14px; height: 14px; x: 6px; y: 6px; tint: Theme.red; } }
+                            Text { text: root.shutdown-armed ? "Tap Again to Shut Down" : "Shut Down Raspberry Pi"; color: Theme.text; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                        }
+                        PillBtn {
+                            width: 68px;
+                            height: 26px;
+                            y: 9px;
+                            label: root.service-running ? "Stop DAV" : "Start DAV";
+                            fg: root.service-running ? Theme.red : Theme.green;
+                            clicked => { root.toggle-service(); }
+                        }
+                    }
+                    sdta := TouchArea { clicked => { root.tap-shutdown(); } }
+                }
+            }
+        }
+
+        // ── Bottom 5-Tab Bar (48px, 96px each) ──
+        Rectangle { height: 1px; background: Theme.border; }
+        Rectangle {
+            height: 47px;
+            background: Theme.bar;
+
+            HorizontalLayout {
+                TabItem { horizontal-stretch: 1; label: "Status";   icon-kind: "grid";    active: root.active-tab == 0; clicked => { root.switch-tab(0); } }
+                TabItem { horizontal-stretch: 1; label: "Files";    icon-kind: "folder";  active: root.active-tab == 1; clicked => { root.switch-tab(1); } }
+                TabItem { horizontal-stretch: 1; label: "Wi-Fi";    icon-kind: "wifi";    active: root.active-tab == 2; clicked => { root.switch-tab(2); } }
+                TabItem { horizontal-stretch: 1; label: "Sys";      icon-kind: "sliders"; active: root.active-tab == 3; clicked => { root.switch-tab(3); } }
+                TabItem { horizontal-stretch: 1; label: "Settings"; icon-kind: "gear";    active: root.active-tab == 4; clicked => { root.switch-tab(4); } }
+            }
+        }
+    }
+
+    // ── OVERLAY: WEBDAV QR ──
+    if root.show-qr : Rectangle {
+        width: 480px; height: 320px; background: Theme.bg;
+        VerticalLayout {
+            Rectangle {
+                height: 36px; background: Theme.bar;
+                HorizontalLayout {
+                    padding-left: 10px; padding-right: 10px; alignment: space-between;
+                    PillBtn { width: 58px; label: "‹ Back"; clicked => { root.show-qr = false; } }
+                    Text { text: "Connect via WebDAV"; color: Theme.text; font-size: 12px; font-weight: 700; vertical-alignment: center; }
+                    if root.tailscale-ip != "" : PillBtn { width: 64px; label: root.use-tailscale-qr ? "LAN" : "Tailscale"; clicked => { root.toggle-qr-source(); } }
+                    if root.tailscale-ip == "" : Rectangle { width: 58px; }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.border; }
+            VerticalLayout {
+                vertical-stretch: 1; alignment: center; spacing: 10px;
+                Rectangle {
+                    width: 164px; height: 164px; x: 158px; border-radius: 14px; background: #ffffff;
+                    Image {
+                        width: 148px; height: 148px; x: 8px; y: 8px;
+                        source: root.qr-image;
+                        image-rendering: pixelated;
+                    }
+                }
+                Text { text: root.dav-url; color: Theme.text; font-size: 12.5px; font-weight: 600; horizontal-alignment: center; }
+                Text { text: "Scan from phone or Windows · Basic Auth required"; color: Theme.text-2; font-size: 10px; horizontal-alignment: center; }
+            }
+        }
+    }
+
+    // ── OVERLAY: QUICK SHARE / REVERSE DROP ──
+    if root.show-share : Rectangle {
+        width: 480px; height: 320px; background: Theme.bg;
+        VerticalLayout {
+            Rectangle {
+                height: 36px; background: Theme.bar;
+                HorizontalLayout {
+                    padding-left: 10px; padding-right: 10px; alignment: space-between;
+                    PillBtn { width: 58px; label: "‹ Back"; clicked => { root.show-share = false; } }
+                    Text { text: root.share-title; color: Theme.text; font-size: 12px; font-weight: 700; vertical-alignment: center; }
+                    PillBtn { width: 58px; label: "Revoke"; fg: Theme.red; clicked => { root.share-revoke(); } }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.border; }
+            HorizontalLayout {
+                vertical-stretch: 1; padding: 14px; spacing: 14px; alignment: center;
+                Rectangle {
+                    width: 148px; height: 168px; border-radius: 12px; background: #ffffff;
+                    VerticalLayout {
+                        padding: 8px; spacing: 6px; alignment: center;
+                        Image { width: 128px; height: 128px; source: root.share-qr-image; image-rendering: pixelated; }
+                        Text { text: root.share-timer; color: #0a84ff; font-size: 10.5px; font-weight: 700; horizontal-alignment: center; }
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1; alignment: center; spacing: 9px;
+                    Text { text: root.share-name; color: Theme.text; font-size: 13.5px; font-weight: 700; overflow: elide; }
+                    Text { text: root.share-sub; color: Theme.text-2; font-size: 10.5px; }
+                    Rectangle {
+                        height: 36px; border-radius: 8px; background: Theme.surface; border-width: 1px; border-color: Theme.border;
+                        Text { text: root.share-url; color: Theme.blue; font-size: 10px; vertical-alignment: center; horizontal-alignment: center; overflow: elide; }
+                    }
+                    if !root.share-is-drop : Rectangle {
+                        height: 28px; border-radius: 8px; background: Theme.surface-2;
+                        HorizontalLayout {
+                            padding: 2px; spacing: 2px;
+                            SegBtn { horizontal-stretch: 1; label: "5m"; active: false; clicked => { root.share-set-expiry(300, false); } }
+                            SegBtn { horizontal-stretch: 1; label: "15m"; active: false; clicked => { root.share-set-expiry(900, false); } }
+                            SegBtn { horizontal-stretch: 1; label: "1h"; active: false; clicked => { root.share-set-expiry(3600, false); } }
+                            SegBtn { horizontal-stretch: 1; label: "1×"; active: false; clicked => { root.share-set-expiry(900, true); } }
+                        }
+                    }
+                    Text {
+                        text: root.share-is-drop ? "Open URL on phone to upload directly" : "No rclone or password required";
+                        color: Theme.text-3;
+                        font-size: 9.5px;
+                    }
+                }
+            }
+        }
+    }
+
+    // ── OVERLAY: FILE PREVIEW ──
+    if root.show-preview : Rectangle {
+        width: 480px; height: 320px; background: Theme.bg;
+        VerticalLayout {
+            Rectangle {
+                height: 36px; background: Theme.bar;
+                HorizontalLayout {
+                    padding-left: 10px; padding-right: 10px; spacing: 6px; alignment: space-between;
+                    PillBtn { width: 58px; label: "‹ Files"; clicked => { root.show-preview = false; } }
+                    Text { text: root.pv-title; color: Theme.text; font-size: 11.5px; font-weight: 700; horizontal-stretch: 1; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        if root.pv-mode == "text" : PillBtn { width: 46px; label: root.pv-wrap ? "Wrap" : "Raw"; clicked => { root.pv-toggle-wrap(); } }
+                        PillBtn { width: 48px; label: "Share"; clicked => { root.pv-share(); } }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.border; }
+
+            // Text / Markdown / Code mode
+            if root.pv-mode == "text" : VerticalLayout {
+                vertical-stretch: 1;
+                padding: 8px;
+                spacing: 6px;
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 10px;
+                    background: Theme.code-bg;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    clip: true;
+                    Text {
+                        x: 8px; y: 6px;
+                        width: parent.width - 16px;
+                        height: parent.height - 12px;
+                        text: root.pv-body-text;
+                        color: Theme.text;
+                        font-size: 10.5px;
+                        wrap: root.pv-wrap ? word-wrap : no-wrap;
+                    }
+                }
+                HorizontalLayout {
+                    height: 28px;
+                    alignment: space-between;
+                    PillBtn { width: 64px; label: "‹ Prev"; clicked => { root.pv-prev(); } }
+                    Text { text: root.pv-page-info; color: Theme.text-2; font-size: 10px; vertical-alignment: center; }
+                    PillBtn { width: 64px; label: "Next ›"; clicked => { root.pv-next(); } }
+                }
+            }
+
+            // Image mode
+            if root.pv-mode == "image" : VerticalLayout {
+                vertical-stretch: 1; padding: 8px; spacing: 6px;
+                Rectangle {
+                    vertical-stretch: 1; border-radius: 10px; background: #08080a; border-width: 1px; border-color: Theme.border;
+                    Image {
+                        width: parent.width - 8px;
+                        height: parent.height - 8px;
+                        x: 4px; y: 4px;
+                        source: root.pv-image;
+                        image-fit: contain;
+                    }
+                }
+                Text { text: root.pv-meta-1; color: Theme.text-2; font-size: 10px; horizontal-alignment: center; }
+            }
+
+            // Video metadata card
+            if root.pv-mode == "video" : VerticalLayout {
+                vertical-stretch: 1; padding: 14px; spacing: 10px; alignment: center;
+                FileIconBadge { kind: "video"; width: 44px; height: 44px; x: 204px; }
+                Rectangle {
+                    border-radius: 12px; background: Theme.surface; border-width: 1px; border-color: Theme.border;
+                    VerticalLayout {
+                        padding: 10px; spacing: 5px;
+                        HorizontalLayout { alignment: space-between; Text { text: "Resolution"; color: Theme.text-2; font-size: 11px; } Text { text: root.pv-meta-1; color: Theme.text; font-size: 11px; font-weight: 600; } }
+                        HorizontalLayout { alignment: space-between; Text { text: "Duration";   color: Theme.text-2; font-size: 11px; } Text { text: root.pv-meta-2; color: Theme.text; font-size: 11px; font-weight: 600; } }
+                        HorizontalLayout { alignment: space-between; Text { text: "Codec";      color: Theme.text-2; font-size: 11px; } Text { text: root.pv-meta-3; color: Theme.text; font-size: 11px; font-weight: 600; } }
+                        HorizontalLayout { alignment: space-between; Text { text: "Size";       color: Theme.text-2; font-size: 11px; } Text { text: root.pv-meta-4; color: Theme.text; font-size: 11px; font-weight: 600; } }
+                    }
+                }
+                Rectangle {
+                    height: 28px; border-radius: 8px; background: Theme.orange-bg;
+                    Text { text: "Playback disabled on 16 MHz SPI TFT (~5–6 FPS, no audio)"; color: Theme.orange; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
+                }
+            }
+
+            // Generic info card (audio / archive)
+            if root.pv-mode == "info" : VerticalLayout {
+                vertical-stretch: 1; alignment: center; spacing: 8px;
+                FileIconBadge { kind: root.pv-kind; width: 44px; height: 44px; x: 218px; }
+                Text { text: root.pv-title; color: Theme.text; font-size: 13px; font-weight: 700; horizontal-alignment: center; }
+                Text { text: root.pv-meta-1; color: Theme.text-2; font-size: 11px; horizontal-alignment: center; }
+                Text { text: "Tap Share to download directly to your phone"; color: Theme.text-3; font-size: 10px; horizontal-alignment: center; }
+            }
+        }
+    }
+
+    // ── OVERLAY: ACTIVE SHARES ──
+    if root.show-shares-list : Rectangle {
+        width: 480px; height: 320px; background: Theme.bg;
+        VerticalLayout {
+            Rectangle {
+                height: 36px; background: Theme.bar;
+                HorizontalLayout {
+                    padding-left: 10px; padding-right: 10px; alignment: space-between;
+                    PillBtn { width: 58px; label: "‹ Back"; clicked => { root.show-shares-list = false; } }
+                    Text { text: "Active Shares"; color: Theme.text; font-size: 12px; font-weight: 700; vertical-alignment: center; }
+                    PillBtn { width: 72px; label: "Revoke All"; fg: Theme.red; clicked => { root.revoke-all-shares(); } }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.border; }
+            VerticalLayout {
+                padding: 10px; spacing: 6px; vertical-stretch: 1;
+                if root.active-shares.length == 0 : Text {
+                    text: "No active Quick Share or Drop links.";
+                    color: Theme.text-2;
+                    font-size: 11.5px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                for sh in root.active-shares : Rectangle {
+                    height: 44px; border-radius: 10px; background: Theme.surface; border-width: 1px; border-color: Theme.border;
+                    HorizontalLayout {
+                        padding-left: 10px; padding-right: 8px; spacing: 8px; alignment: space-between;
+                        VerticalLayout {
+                            alignment: center;
+                            Text { text: sh.name; color: Theme.text; font-size: 11.5px; font-weight: 600; }
+                            Text { text: sh.meta; color: Theme.text-2; font-size: 9.5px; }
+                        }
+                        PillBtn { width: 56px; label: "Revoke"; fg: Theme.red; clicked => { root.revoke-share-token(sh.token); } }
+                    }
+                }
+            }
+        }
+    }
+
+    // ── OVERLAY: LOGS ──
+    if root.show-logs : Rectangle {
+        width: 480px; height: 320px; background: Theme.bg;
+        VerticalLayout {
+            Rectangle {
+                height: 36px; background: Theme.bar;
+                HorizontalLayout {
+                    padding-left: 10px; padding-right: 10px; alignment: space-between;
+                    PillBtn { width: 58px; label: "‹ Sys"; clicked => { root.show-logs = false; } }
+                    Text { text: "pi-dav Logs"; color: Theme.text; font-size: 12px; font-weight: 700; vertical-alignment: center; }
+                    PillBtn { width: 58px; label: "Refresh"; clicked => { root.refresh-logs(); } }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.border; }
+            Rectangle {
+                vertical-stretch: 1;
+                Text {
+                    x: 12px; y: 10px; width: 456px; height: 260px;
                     text: root.logs-text;
-                    color: Theme.text;
+                    color: Theme.text-2;
                     font-size: 10px;
                     wrap: word-wrap;
                 }
             }
+        }
+    }
 
-            HorizontalLayout {
-                spacing: 6px;
-                TapButton { horizontal-stretch: 1; label: "Refresh"; clicked => { root.user-activity(); root.refresh-logs(); } }
-                TapButton { horizontal-stretch: 1; primary: true; label: "Close"; clicked => { root.user-activity(); root.show-logs = false; } }
+    // ── OVERLAY: MINI WI-FI KEYBOARD ──
+    if root.show-keyboard : Rectangle {
+        width: 480px; height: 320px; background: Theme.bg;
+        VerticalLayout {
+            Rectangle {
+                height: 36px; background: Theme.bar;
+                HorizontalLayout {
+                    padding-left: 10px; padding-right: 10px; alignment: space-between;
+                    PillBtn { width: 58px; label: "Cancel"; clicked => { root.show-keyboard = false; } }
+                    Text { text: "Join " + root.kb-ssid; color: Theme.text; font-size: 12px; font-weight: 700; vertical-alignment: center; overflow: elide; }
+                    PillBtn { width: 52px; label: root.kb-masked ? "Show" : "Hide"; clicked => { root.kb-masked = !root.kb-masked; } }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.border; }
+            VerticalLayout {
+                padding: 8px; spacing: 5px; vertical-stretch: 1;
+                HorizontalLayout {
+                    spacing: 5px; height: 34px;
+                    Rectangle {
+                        horizontal-stretch: 1; border-radius: 8px; background: Theme.surface; border-width: 1px; border-color: Theme.border;
+                        TextInput {
+                            x: 10px; width: parent.width - 20px; height: 100%;
+                            text: root.kb-value;
+                            input-type: root.kb-masked ? password : text;
+                            color: Theme.text;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            edited => { root.kb-value = self.text; }
+                        }
+                    }
+                    PillBtn { width: 46px; height: 34px; label: "⌫"; clicked => { root.kb-connect("__BS__", root.kb-value); } }
+                }
+
+                // Row 1
+                HorizontalLayout {
+                    spacing: 3px; height: 42px;
+                    for ch in (root.kb-symbols ? ["1","2","3","4","5","6","7","8","9","0"] : (root.kb-shift ? ["Q","W","E","R","T","Y","U","I","O","P"] : ["q","w","e","r","t","y","u","i","o","p"])) : Rectangle {
+                        horizontal-stretch: 1; border-radius: 7px; background: k1.pressed ? Theme.surface-press : Theme.surface; border-width: 1px; border-color: Theme.border;
+                        Text { text: ch; color: Theme.text; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
+                        k1 := TouchArea { clicked => { root.kb-value += ch; } }
+                    }
+                }
+                // Row 2
+                HorizontalLayout {
+                    spacing: 3px; height: 42px;
+                    for ch in (root.kb-symbols ? ["-","/",":",";","(",")","@",".","_","!"] : (root.kb-shift ? ["A","S","D","F","G","H","J","K","L"] : ["a","s","d","f","g","h","j","k","l"])) : Rectangle {
+                        horizontal-stretch: 1; border-radius: 7px; background: k2.pressed ? Theme.surface-press : Theme.surface; border-width: 1px; border-color: Theme.border;
+                        Text { text: ch; color: Theme.text; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
+                        k2 := TouchArea { clicked => { root.kb-value += ch; } }
+                    }
+                }
+                // Row 3
+                HorizontalLayout {
+                    spacing: 3px; height: 42px;
+                    for ch in (root.kb-symbols ? ["+","=","#","$","%","&","*","?","~"] : (root.kb-shift ? ["Z","X","C","V","B","N","M"] : ["z","x","c","v","b","n","m"])) : Rectangle {
+                        horizontal-stretch: 1; border-radius: 7px; background: k3.pressed ? Theme.surface-press : Theme.surface; border-width: 1px; border-color: Theme.border;
+                        Text { text: ch; color: Theme.text; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
+                        k3 := TouchArea { clicked => { root.kb-value += ch; } }
+                    }
+                }
+                // Row 4
+                HorizontalLayout {
+                    spacing: 4px; height: 42px;
+                    PillBtn { width: 64px; height: 42px; label: root.kb-shift ? "⇧ ON" : "⇧"; clicked => { root.kb-shift = !root.kb-shift; } }
+                    PillBtn { width: 58px; height: 42px; label: root.kb-symbols ? "ABC" : "123"; clicked => { root.kb-symbols = !root.kb-symbols; } }
+                    Rectangle {
+                        horizontal-stretch: 1; border-radius: 7px; background: sp.pressed ? Theme.surface-press : Theme.surface; border-width: 1px; border-color: Theme.border;
+                        Text { text: "space"; color: Theme.text-2; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        sp := TouchArea { clicked => { root.kb-value += " "; } }
+                    }
+                    PillBtn { width: 76px; height: 42px; label: "Join"; fg: #ffffff; bg: Theme.blue; clicked => { root.kb-connect(root.kb-ssid, root.kb-value); } }
+                }
             }
         }
     }
 
-    // Toast feedback banner
-    if root.toast-text != "" && !root.screen-blanked: Rectangle {
-        x: (parent.width - 280px) / 2;
-        y: 232px;
-        width: 280px;
+    // ── Toast Banner ──
+    if root.toast-text != "" : Rectangle {
+        y: 34px;
+        x: (480px - 260px) / 2;
+        width: 260px;
         height: 28px;
-        background: #2b2e38;
+        border-radius: 14px;
+        background: #1c1c1e;
         border-width: 1px;
-        border-color: #444858;
-        border-radius: 6px;
+        border-color: #ffffff24;
         Text {
             text: root.toast-text;
-            color: Theme.text;
-            font-size: 11px;
+            color: #ffffff;
+            font-size: 10.5px;
             font-weight: 600;
             horizontal-alignment: center;
             vertical-alignment: center;
+            overflow: elide;
         }
     }
 
-    // Tap-to-wake black overlay when idle-blanked
-    if root.screen-blanked: Rectangle {
-        x: 0px;
-        y: 0px;
-        width: parent.width;
-        height: parent.height;
+    // ── Software Dimming Layer (Brightness setting) ──
+    if root.dim-opacity > 0.01 : Rectangle {
+        width: 480px;
+        height: 320px;
+        background: #000000;
+        opacity: root.dim-opacity;
+    }
+
+    // ── Display Sleep Overlay ──
+    if root.screen-blanked : Rectangle {
+        width: 480px;
+        height: 320px;
         background: #000000;
         TouchArea {
             clicked => { root.user-activity(); }

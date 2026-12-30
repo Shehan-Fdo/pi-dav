@@ -18,6 +18,7 @@ Environment=SLINT_BACKEND=linuxkms-software
 Environment=PI_DAV_UI_BLANK_SECS=180
 Environment=PI_DAV_UI_HDD_DEV=/dev/sda2
 Environment=PI_DAV_UI_FB_BLANK=/sys/class/graphics/fb1/blank
+Environment=PI_DAV_SOCK=/run/pi-dav.sock
 
 # Ensure SPI framebuffer is unblanked before launching
 ExecStartPre=-/bin/sh -c 'echo 0 > /sys/class/graphics/fb1/blank 2>/dev/null || true'
@@ -27,8 +28,9 @@ RestartSec=3
 KillSignal=SIGTERM
 TimeoutStopSec=5
 
-MemoryHigh=48M
-MemoryMax=96M
+# Bumped slightly to give headroom when decoding/resizing large phone JPEGs
+MemoryHigh=96M
+MemoryMax=160M
 
 [Install]
 WantedBy=multi-user.target
