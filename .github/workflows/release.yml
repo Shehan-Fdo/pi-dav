@@ -5,13 +5,19 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      build_ui:
+        description: "Also build opt-in pi-dav-ui (Slint LinuxKMS ARM64)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 jobs:
   build:
-    name: Build (${{ matrix.target }})
+    name: Build headless (${{ matrix.target }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -38,7 +44,7 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
-      - name: Install Zig & cargo-zigbuild
+      - name: Install Zig
         uses: mlugg/setup-zig@v2
         with:
           version: latest
@@ -46,7 +52,7 @@ jobs:
       - name: Install cargo-zigbuild
         run: cargo install --locked cargo-zigbuild
 
-      - name: Cross-compile release binary
+      - name: Cross-compile headless pi-dav
         run: cargo zigbuild --release --target ${{ matrix.target }}.${{ matrix.glibc }}
 
       - name: Package artifact
@@ -61,10 +67,46 @@ jobs:
           name: pi-dav-${{ matrix.target }}
           path: dist/pi-dav-${{ matrix.target }}
 
+  build-ui:
+    name: Build pi-dav-ui (ARM64 LinuxKMS)
+    if: github.event.inputs.build_ui == 'true' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04-arm
+    continue-on-error: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install LinuxKMS & fontconfig dev libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libinput-dev libudev-dev libxkbcommon-dev libfontconfig-dev pkg-config
+
+      - name: Install Rust stable (1.95+ for Slint 1.19)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: pi-dav-ui-aarch64
+
+      - name: Build pi-dav-ui release binary
+        run: |
+          cargo build --release -p pi-dav-ui
+          mkdir -p dist
+          cp target/release/pi-dav-ui dist/pi-dav-ui-aarch64-unknown-linux-gnu
+          strip dist/pi-dav-ui-aarch64-unknown-linux-gnu || true
+          chmod +x dist/pi-dav-ui-aarch64-unknown-linux-gnu
+
+      - name: Upload UI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pi-dav-ui-aarch64-unknown-linux-gnu
+          path: dist/pi-dav-ui-aarch64-unknown-linux-gnu
+
   release:
     name: Publish GitHub Release
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, build-ui]
+    if: always() && needs.build.result == 'success' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - name: Download all artifacts
@@ -76,13 +118,13 @@ jobs:
       - name: Generate SHA256SUMS.txt
         run: |
           cd dist
-          sha256sum pi-dav-* > SHA256SUMS.txt
+          sha256sum pi-dav* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/pi-dav-*
+            dist/pi-dav*
             dist/SHA256SUMS.txt
           generate_release_notes: true

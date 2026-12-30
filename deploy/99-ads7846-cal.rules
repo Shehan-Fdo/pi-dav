@@ -1,0 +1,14 @@
+# Resistive touch calibration rule for XPT2046 / ADS7846 under libinput (no X11 needed).
+# Copy to /etc/udev/rules.d/99-ads7846-cal.rules and run:
+#   sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=input
+#
+# Common 3.5" MPI3501 (480x320 landscape) matrices for dtoverlay=piscreen,drm,speed=16000000,rotate=90 or 270:
+#   rotate=90  (standard landscape):  "0 -1 1 1 0 0 0 0 1"
+#   rotate=270 (flipped landscape):   "0 1 0 -1 0 1 0 0 1"
+#   rotate=0   (native portrait):     "1 0 0 0 1 0 0 0 1"
+#   rotate=180 (flipped portrait):    "-1 0 1 0 -1 1 0 0 1"
+#
+# Fine-tune offsets/scales if edge taps miss by a few millimeters.
+
+ACTION=="add|change", KERNEL=="event*", ATTRS{name}=="ADS7846 Touchscreen", \
+  ENV{LIBINPUT_CALIBRATION_MATRIX}="0 -1 1 1 0 0 0 0 1"

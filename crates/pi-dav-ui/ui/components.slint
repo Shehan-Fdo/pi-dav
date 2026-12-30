@@ -1,0 +1,139 @@
+import { Theme } from "theme.slint";
+
+export component TapButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> armed: false;
+    in property <length> font-size: 13px;
+    callback clicked;
+
+    min-height: 44px;
+    border-radius: 7px;
+    border-width: 1px;
+    background: root.armed ? #c93c37
+        : ta.pressed ? Theme.surface-press
+        : root.primary ? Theme.accent-bg
+        : root.danger ? Theme.surface
+        : Theme.surface-2;
+    border-color: root.armed ? Theme.err
+        : ta.pressed ? Theme.accent
+        : root.primary ? Theme.accent-border
+        : root.danger ? Theme.err-border
+        : Theme.border-strong;
+
+    Text {
+        text: root.label;
+        color: root.armed ? #ffffff : root.danger ? Theme.err : Theme.text;
+        font-size: root.font-size;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+export component TabButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked;
+
+    min-width: 58px;
+    height: 36px;
+    border-radius: 6px;
+    border-width: 1px;
+    background: ta.pressed ? Theme.surface-press
+        : root.active ? Theme.accent-bg
+        : Theme.surface;
+    border-color: root.active ? Theme.accent-border : Theme.border;
+
+    Text {
+        text: root.label;
+        color: root.active ? Theme.text : Theme.muted;
+        font-size: 12px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+export component StatusPill inherits Rectangle {
+    in property <string> text;
+    in property <bool> ok: true;
+    in property <bool> warn: false;
+
+    height: 22px;
+    border-radius: 5px;
+    border-width: 1px;
+    background: root.warn ? Theme.warn-bg : root.ok ? Theme.ok-bg : Theme.err-bg;
+    border-color: root.warn ? Theme.warn-border : root.ok ? Theme.ok-border : Theme.err-border;
+
+    HorizontalLayout {
+        padding-left: 7px;
+        padding-right: 7px;
+        spacing: 5px;
+        alignment: center;
+
+        Rectangle {
+            width: 6px;
+            height: 6px;
+            y: 7px;
+            border-radius: 3px;
+            background: root.warn ? Theme.warn : root.ok ? Theme.ok : Theme.err;
+        }
+
+        Text {
+            text: root.text;
+            color: root.warn ? Theme.warn : root.ok ? Theme.ok : Theme.err;
+            font-size: 10px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component KeyBtn inherits Rectangle {
+    in property <string> label;
+    in property <bool> fn-key: false;
+    in property <bool> active-fn: false;
+    in property <bool> ok-key: false;
+    in property <bool> cancel-key: false;
+    callback clicked;
+
+    border-radius: 5px;
+    border-width: 1px;
+    background: ta.pressed ? Theme.accent
+        : root.ok-key ? Theme.accent-bg
+        : root.cancel-key ? Theme.surface
+        : root.active-fn ? Theme.accent-bg
+        : root.fn-key ? #1c1e24
+        : Theme.surface-2;
+    border-color: ta.pressed ? Theme.accent
+        : root.ok-key ? Theme.accent-border
+        : root.cancel-key ? Theme.err-border
+        : root.active-fn ? Theme.accent
+        : Theme.border-strong;
+
+    Text {
+        text: root.label;
+        color: ta.pressed ? #ffffff
+            : root.cancel-key ? Theme.err
+            : root.fn-key && !root.active-fn ? Theme.muted
+            : Theme.text;
+        font-size: root.fn-key || root.ok-key || root.cancel-key ? 12px : 14px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}

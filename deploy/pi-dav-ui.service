@@ -1,0 +1,34 @@
+[Unit]
+Description=pi-dav-ui Slint LinuxKMS touch dashboard
+After=local-fs.target systemd-udev-settle.service pi-dav.service
+Wants=pi-dav.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+
+# Required for Slint DRM/KMS software renderer (no X11/Wayland/GPU)
+Environment=SLINT_BACKEND=linuxkms-software
+# Uncomment and set to the SPI connector name if Slint picks HDMI (fb0) instead of ili9486 (fb1):
+# Check available connectors with: ls /sys/class/drm/
+# Environment=SLINT_DRM_OUTPUT=SPI-1
+
+# Optional tuning
+Environment=PI_DAV_UI_BLANK_SECS=180
+Environment=PI_DAV_UI_HDD_DEV=/dev/sda2
+Environment=PI_DAV_UI_FB_BLANK=/sys/class/graphics/fb1/blank
+
+# Ensure SPI framebuffer is unblanked before launching
+ExecStartPre=-/bin/sh -c 'echo 0 > /sys/class/graphics/fb1/blank 2>/dev/null || true'
+ExecStart=/usr/local/bin/pi-dav-ui
+Restart=on-failure
+RestartSec=3
+KillSignal=SIGTERM
+TimeoutStopSec=5
+
+MemoryHigh=48M
+MemoryMax=96M
+
+[Install]
+WantedBy=multi-user.target
