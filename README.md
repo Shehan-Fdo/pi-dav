@@ -7,7 +7,7 @@ A minimal, low-RAM WebDAV server written in Rust (`axum` + `tokio` + `dav-server
 * **Full WebDAV compliance**: `OPTIONS`, `GET`, `HEAD`, `PUT`, `DELETE`, `MKCOL`, `COPY`, `MOVE`, `PROPFIND`, `PROPPATCH`, `LOCK`, `UNLOCK`, and HTTP `Range` (`206 Partial Content`)
 * **Quick Share (`GET /s/{token}`)**: Temporary unauthenticated download links for files and folders (folders stream on the fly as uncompressed `Store`-mode `.zip` archives with zero temp files on disk)
 * **Reverse Quick Drop (`GET /u/{token}`)**: Temporary mobile upload page that streams phone uploads directly into any shared folder via `POST /u/{token}/upload`
-* **Root-only Unix control socket** (`/run/pi-dav.sock`, `0600`) for managing temporary share/drop links locally without exposing admin routes over Wi-Fi
+* **Root-only Unix control socket** (`/run/pi-dav/pi-dav.sock`, `0600`) for managing temporary share/drop links locally without exposing admin routes over Wi-Fi
 * **Cross-platform client compatibility**: works with `rclone`, Windows Explorer, Linux (`davfs2` / GVFS), Android (Round Sync / Owlfiles / Solid Explorer), and iOS/iPadOS (Files app)
 * **Constant-time Basic Auth** via CLI flags or environment variables—no hardcoded secrets
 * **Graceful shutdown** on `Ctrl+C` and `SIGTERM`
@@ -41,7 +41,7 @@ The wizard will:
 | `DAV_READ_BUF_SIZE` | `--read-buf-size` | `65536` | Read buffer size in bytes for streaming |
 | `DAV_PREFIX` | `--prefix` | `""` | Optional URL path prefix to strip (e.g. `/webdav`) |
 | `DAV_AUTOINDEX` | `--autoindex` | `false` | Serve basic HTML directory listings in browsers |
-| `PI_DAV_SOCK` | `--sock` | `/run/pi-dav.sock` | Root-only Unix control socket for Quick Share / Drop |
+| `PI_DAV_SOCK` | `--sock` | `/run/pi-dav/pi-dav.sock` | Root-only Unix control socket for Quick Share / Drop |
 
 Example `curl` smoke test:
 
@@ -53,7 +53,7 @@ Expected: `HTTP/1.1 200 OK` with `dav: 1, 2`, `ms-author-via: DAV`, and `accept-
 
 ## Quick Share & Quick Drop Control Protocol
 
-`pi-dav` listens on `/run/pi-dav.sock` (mode `0600`) with a minimal tab-separated line protocol used by `pi-dav-ui` (or local admin scripts):
+`pi-dav` listens on `/run/pi-dav/pi-dav.sock` (mode `0600`) with a minimal tab-separated line protocol used by `pi-dav-ui` (or local admin scripts):
 
 | Command | Format | Response |
 | --- | --- | --- |
@@ -62,6 +62,9 @@ Expected: `HTTP/1.1 200 OK` with `dav: 1, 2`, `ms-author-via: DAV`, and `accept-
 | List active tokens | `LIST` | `OK\t<tok>\|<kind>\|<rem_s>\|<hits>\|<name>;...` |
 | Revoke one | `REVOKE\t<token>` | `OK\trevoked` |
 | Revoke all | `REVOKE_ALL` | `OK\t<count>` |
+
+
+> **Systemd tip:** Under `ProtectSystem=strict`, add `RuntimeDirectory=pi-dav` and `Environment=PI_DAV_SOCK=/run/pi-dav/pi-dav.sock` to `pi-dav.service` (systemd creates `/run/pi-dav/` owned by the service user so the socket binds cleanly without `os error 30`).
 
 ## `rclone` Setup
 
