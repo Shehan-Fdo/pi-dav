@@ -66,7 +66,6 @@ pub fn get_ipv4_and_iface() -> Option<(String, String)> {
         .output()
         .ok()?;
     let stdout = String::from_utf8_lossy(&out.stdout);
-    // Prefer wlan0 if present, otherwise first global IPv4 interface
     let mut fallback = None;
     for line in stdout.lines() {
         let parts: Vec<&str> = line.split_whitespace().collect();
@@ -165,9 +164,7 @@ pub struct WifiNetwork {
 
 pub fn scan_wifi(iface: &str) -> Vec<WifiNetwork> {
     let _ = Command::new("wpa_cli")
-        .args(["-i", iface, "scan"])
-        .status();
-    let out = match Command::new("wpa_cli")
+        .args(["-i", iface, "scan"].status();out = match Command::new("wpa_cli")
         .args(["-i", iface, "scan_results"])
         .output()
     {
@@ -263,32 +260,52 @@ pub struct DiskStatus {
     pub mount_point: Option<PathBuf>,
 }
 
-pub fn probe_hdd(dev: &str) -> DiskStatus {
-    let mounts = match fs::read_to_string("/proc/mounts") {
-        Ok(m) => m,
-        Err(_) => {
-            return DiskStatus {
-                ok: false,
-                badge: "ERR".into(),
-                main: "No /proc/mounts".into(),
-                sub: dev.to_string(),
-                ratio: 1.0,
-                detail: format!("{dev} · read error"),
-                mount_point: None,
+/// Resolve (mount_path, fstype) for a block device, handling root mounts (/dev/root or PARTUUID).
+fn resolve_mount(dev: &str) -> Option<(String, String)> {
+    // 1. Prefer findmnt (handles symlinks, PARTUUID, and /dev/root cleanly)
+    if let Ok(out) = Command::new("findmnt")
+        .args(["-n", "-o", "TARGET,FSTYPE", "-S", dev])
+        .output()
+    {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout);
+            if let Some(line) = s.lines().next() {
+                let cols: Vec<&str> = line.split_whitespace().collect();
+                if cols.len() >= 2 {
+                    return Some((cols[0].to_string(), cols[1].to_string()));
+                }
             }
-        }
-    };
-
-    let mut found: Option<(String, String)> = None;
-    for line in mounts.lines() {
-        let cols: Vec<&str> = line.split_whitespace().collect();
-        if cols.len() >= 3 && cols[0] == dev {
-            found = Some((cols[1].to_string(), cols[2].to_string()));
-            break;
         }
     }
 
-    let (mount_path, fstype) = match found {
+    // 2. Fallback: check /proc/mounts directly
+    let mounts = fs::read_to_string("/proc/mounts").ok()?;
+    for line in mounts.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() >= 3 && cols[0] == dev {
+            return Some((cols[1].to_string(), cols[2].to_string()));
+        }
+    }
+
+    // 3. Fallback: if root (/) is backed by `dev`, report `/`
+    if let Ok(out) = Command::new("findmnt")
+        .args(["-n", "-o", "SOURCE,FSTYPE", "/"])
+        .output()
+    {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout);
+            let cols: Vec<&str> = s.split_whitespace().collect();
+            if cols.len() >= 2 && cols[0] == dev {
+                return Some(("/".to_string(), cols[1].to_string()));
+            }
+        }
+    }
+
+    None
+}
+
+pub fn probe_hdd(dev: &str) -> DiskStatus {
+    let (mount_path, fstype) = match resolve_mount(dev) {
         Some(f) => f,
         None => {
             let dev_exists = Path::new(dev).exists();
@@ -329,6 +346,8 @@ pub fn probe_hdd(dev: &str) -> DiskStatus {
         .args(["-B1", "--output=size,used,avail", &mount_path])
         .output();
 
+    let role = if mount_path == "/" { "root" } else { "data" };
+
     if let Ok(out) = df {
         let s = String::from_utf8_lossy(&out.stdout);
         if let Some(line) = s.lines().nth(1) {
@@ -347,7 +366,7 @@ pub fn probe_hdd(dev: &str) -> DiskStatus {
                     main: format!("{free_gb:.0} GB free"),
                     sub: format!("{used_gb:.0} / {total_gb:.0} GB · {fstype}"),
                     ratio,
-                    detail: format!("{dev} · {fstype} (ok)"),
+                    detail: format!("{dev} · {mount_path} ({role})"),
                     mount_point: Some(PathBuf::from(mount_path)),
                 };
             }
@@ -360,22 +379,34 @@ pub fn probe_hdd(dev: &str) -> DiskStatus {
         main: "Mounted".into(),
         sub: format!("{mount_path} · {fstype}"),
         ratio: 0.0,
-        detail: format!("{dev} · {fstype}"),
+        detail: format!("{dev} · {mount_path} ({role})"),
         mount_point: Some(PathBuf::from(mount_path)),
     }
 }
 
 pub fn safe_eject_hdd(dev: &str) -> Result<String, String> {
+    let status = probe_hdd(dev);
+    if status.mount_point.as_deref() == Some(Path::new("/")) {
+        return Err("OS root disk — use Shutdown".into());
+    }
     let _ = systemctl_action("stop", "pi-dav");
     let _ = Command::new("sync").status();
-    let status = Command::new("umount")
+    let res = Command::new("umount")
         .arg(dev)
         .status()
         .map_err(|e| format!("umount error: {e}"))?;
-    if status.success() {
-        Ok("SAFE TO UNPLUG".into())
+    if res.success() {
+        Ok("SAFE TO UNPL
+                UG".into())
+                .next()
+                
+                
     } else {
-        Err("umount busy / failed".into())
+        Err("umount busy
+                 / failed".into())
+                .next()
+                
+                
     }
 }
 
@@ -439,7 +470,6 @@ pub fn is_low_power() -> bool {
         Err(_) => return false,
     };
     let s = String::from_utf8_lossy(&out.stdout);
-    // Format: throttled=0x50000 (bit 0 = current under-voltage, bit 16 = occurred since boot)
     if let Some(hex) = s.trim().split('=').nth(1) {
         let stripped = hex.trim_start_matches("0x");
         if let Ok(val) = u32::from_str_radix(stripped, 16) {
