@@ -1,13 +1,25 @@
-# pi-dav-ui Setup Guide (3.5" MPI3501 SPI TFT + XPT2046 Touch)
+# pi-dav-ui Setup Guide (3.5" MPI3501 SPI TFT + ADS7846/XPT2046 Touch)
 
 `pi-dav-ui` runs directly on **Linux DRM/KMS** using Slint 1.19 (`backend-linuxkms`, `backend-linuxkms-libinput`, `renderer-software`) — no X11, no Wayland, no window manager, and no OpenGL/GPU libraries.
+
+## Features (v0.2)
+- **Apple-style Dark & Light themes** with inline **Lucide-style vector icons** (zero icon-font bloat).
+- **5 resistive-touch-friendly tabs**: `Status` · `Files` · `Wi-Fi` · `Sys` · `Settings`.
+- **Status**: Live WebDAV URL card (with **LAN / Tailscale** QR toggle when Tailscale is installed), root HDD mount detection (`/dev/sda2` mounted at `/`), live R/W MB/s, CPU temp/load, RAM, uptime, amber `LOW PWR` badge, and periodic `dmesg` **Storage Health** warning banner.
+- **Files**: Paged explorer (4 rows/page), **Sort** cycle (`Name` / `Size` / `New`), **Quick Share** QR (files + streaming `.zip` folders), **Quick Drop** QR (Phone → Pi upload), and tap-to-preview overlay:
+  - **Text / Markdown / Code**: Paged viewer (64 KB cap) with line numbers and **Wrap / Raw** toggle.
+  - **Images** (`.jpg`, `.png`, `.webp`): Decoded and resized to fit `480×320` (files > 20 MB skipped for RAM safety).
+  - **Videos**: Metadata card via `ffprobe` when installed (playback is intentionally disabled on 16 MHz SPI TFT due to ~5–6 FPS bus ceiling and no audio).
+- **Wi-Fi**: Network scanner & switcher (`wpa_cli`), `No Sleep` (`power_save off`) toggle, and mini on-screen QWERTY/`123`/`⇧`/`Show`/`Hide` keyboard.
+- **Sys**: `Server Logs` (`journalctl -u pi-dav`), **Active Shares** manager (`Revoke` / `Revoke All`), `Rescan HDD`, root-protected `Eject HDD`, `Sleep Display`, and 2-tap confirm `Reboot Pi` / `Shut Down`.
+- **Settings** (persisted to `/etc/pi-dav-ui.conf`): Appearance (`Dark` / `Light`), `Hidden Files` toggle (dotfiles), `Display Sleep` (`1m` / `3m` / `5m` / `Off`), default Quick Share expiry (`5m` / `15m` / `1h` / `1×`), and software dimming `Brightness` (`Low` / `Med` / `High`).
 
 ## 1. Install Minimal Runtime Packages on DietPi
 ```bash
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends libinput10 libudev1 libxkbcommon0 libfontconfig1
 ```
-*(Because `pi-dav-ui.service` runs as `root`, `libseat1` is not needed. If you prefer running non-root as `dietpi`, install `libseat1` and build with `--features non-root`.)*
+*(Optional: install `ffmpeg` if you want `ffprobe` resolution/duration/codec metadata on video files. Because `pi-dav-ui.service` runs as `root`, `libseat1` is not needed; for non-root, install `libseat1` and build with `--features non-root`.)*
 
 ## 2. Configure Landscape Rotation in `/boot/firmware/config.txt`
 Slint's software renderer does **not** rotate in software — set rotation at the DRM driver level:
@@ -25,27 +37,32 @@ Verify both framebuffers and DRM connectors:
 ls -la /sys/class/drm/
 echo 0 | sudo tee /sys/class/graphics/fb1/blank
 ```
-If `pi-dav-ui` renders on HDMI (`/dev/fb0`) instead of the SPI TFT (`/dev/fb1`), uncomment `Environment=SLINT_DRM_OUTPUT=...` in `/etc/systemd/system/pi-dav-ui.service` and set it to the SPI connector name shown in `/sys/class/drm/` (commonly `SPI-1` or `card0-SPI-1` — check `ls /sys/class/drm/`).
+If `pi-dav-ui` renders on HDMI (`/dev/fb0`) instead of the SPI TFT (`/dev/fb1`), uncomment `Environment=SLINT_DRM_OUTPUT=...` in `/etc/systemd/system/pi-dav-ui.service` and set it to the SPI connector name shown in `/sys/class/drm/`.
 
 ## 4. Calibrate Resistive Touch (`ADS7846`) Without X11
-Copy the template udev rule and reload:
+Copy the udev rule template and reload:
 ```bash
 sudo cp deploy/99-ads7846-cal.rules /etc/udev/rules.d/99-ads7846-cal.rules
 sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=input
 ```
-Default matrix for `rotate=90` is `"0 -1 1 1 0 0 0 0 1"`. For `rotate=270`, use `"0 1 0 -1 0 1 0 0 1"`. Verify input device detection with:
+The bundled rule uses a verified landscape matrix for `rotate=90` on MPI3501 panels where X is inverted and X/Y are not swapped:
+```udev
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="ADS7846 Touchscreen", ENV{LIBINPUT_CALIBRATION_MATRIX}="-1.1301 0 1.0698 0 1.1424 -0.0704 0 0 1"
+```
+Verify input detection with:
 ```bash
 sudo libinput list-devices | grep -A 8 -i ads7846
 ```
+If corners feel mirrored or rotated on a different panel revision, capture the 4 raw corners with `sudo evtest /dev/input/event1` (top-left → top-right → bottom-right → bottom-left) and recompute the affine matrix.
 
 ## 5. Build / Obtain `pi-dav-ui`
 Because `backend-linuxkms-libinput` links against native C libraries (`libinput`, `libudev`, `xkbcommon`, `fontconfig`) via `pkg-config`, **GitHub Actions (`ubuntu-24.04-arm`)** is the cleanest build path:
-- Run the **Build & Release** workflow manually with `build_ui = true` (or push a `v*` tag), then download `pi-dav-ui-aarch64-unknown-linux-gnu`.
-- Copy to the Pi:
+- Run **Actions → Build & Release → Run workflow** with `build_ui = true` (or push a `v*` tag), then download both `pi-dav-aarch64-unknown-linux-gnu` and `pi-dav-ui-aarch64-unknown-linux-gnu`.
+- Install both on the Pi:
   ```bash
+  sudo install -m 0755 pi-dav-aarch64-unknown-linux-gnu /usr/local/bin/pi-dav
   sudo install -m 0755 pi-dav-ui-aarch64-unknown-linux-gnu /usr/local/bin/pi-dav-ui
   ```
-*(Building directly on a 512 MB Pi Zero 2 W is not recommended due to RAM limits; if building on another ARM64 Linux host, install `libinput-dev libudev-dev libxkbcommon-dev libfontconfig-dev pkg-config` and run `cargo build --release -p pi-dav-ui`.)*
 
 ## 6. Enable the `systemd` Service
 ```bash
@@ -61,8 +78,11 @@ sudo systemctl status pi-dav-ui --no-pager
 | `SLINT_BACKEND` | `linuxkms-software` | Selects DRM/KMS CPU renderer |
 | `SLINT_DRM_OUTPUT` | *(auto)* | Force SPI TFT connector instead of HDMI |
 | `PI_DAV_UI_HDD_DEV` | `/dev/sda2` | Partition monitored for mount, space, I/O errors & Safe Eject |
-| `PI_DAV_UI_BLANK_SECS` | `180` | Idle seconds before blanking `fb1` (`0` disables auto-blank) |
+| `PI_DAV_UI_BLANK_SECS` | `180` | Initial idle seconds before blanking `fb1` (`0` disables auto-blank; overridden by `/etc/pi-dav-ui.conf` once saved in Settings) |
 | `PI_DAV_UI_FB_BLANK` | `/sys/class/graphics/fb1/blank` | Sysfs blanking path |
+| `PI_DAV_SOCK` | `/run/pi-dav.sock` | Local Unix control socket shared with `pi-dav` |
+
+*(Memory limits default to `MemoryHigh=96M` / `MemoryMax=160M` to give headroom when decoding and resizing large phone JPEGs.)*
 
 ## License Note
 Headless `pi-dav` remains MIT-licensed with zero GUI dependencies. `pi-dav-ui` uses **Slint** under its open-source **GPL-3.0-only** license option.
